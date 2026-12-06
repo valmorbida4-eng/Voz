@@ -233,7 +233,9 @@ require("../build/main.js");
     await new Promise(resolve => setTimeout(resolve, 250));
     // Caso comum: a tela cabe em 960x1000 sem rolagem.
     assert.equal(
-      await execute("Math.ceil(document.documentElement.scrollHeight) <= window.innerHeight"),
+      // A tela do runner do CI pode ser menor que 1000 px e limitar a janela;
+      // o critério é o conteúdo caber em 1000 px de altura.
+      await execute("Math.ceil(document.documentElement.scrollHeight) <= Math.max(window.innerHeight, 1000)"),
       true,
       "a tela comum precisa caber em 960x1000 sem rolagem",
     );

@@ -1,0 +1,67 @@
+{
+  "name": "voz-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Voz: app de texto para fala (Higgs TTS) ligado ao llama-desktop-launcher.",
+  "author": "valmorbida4-eng <279383975+valmorbida4-eng@users.noreply.github.com>",
+  "license": "MIT",
+  "main": "build/main.js",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node --test",
+    "smoke:ui": "npm run build && electron scripts/smoke.cjs",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never && node scripts/checksum.cjs",
+    "dist:linux": "npm run build && electron-builder --linux AppImage deb rpm --publish never && node scripts/checksum.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.4.1",
+    "electron-builder": "26.18.0",
+    "typescript": "7.0.2"
+  },
+  "build": {
+    "appId": "io.github.valmorbida4-eng.voz",
+    "productName": "Voz",
+    "asar": true,
+    "afterPack": "scripts/after-pack.cjs",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "build/**/*",
+      "!build/electron-install-files.nsh",
+      "package.json",
+      "LICENSE"
+    ],
+    "win": {
+      "target": "nsis",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "runAfterFinish": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Voz-Setup-${version}-win-${arch}.${ext}",
+      "include": "scripts/installer.nsh"
+    },
+    "linux": {
+      "category": "Audio",
+      "maintainer": "valmorbida4-eng <279383975+valmorbida4-eng@users.noreply.github.com>",
+      "executableName": "voz",
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "artifactName": "Voz-${version}-linux-${arch}.${ext}"
+    }
+  },
+  "homepage": "https://github.com/valmorbida4-eng/voz",
+  "overrides": {
+    "minimatch@>=7.0.0 <11.0.1": "^11.0.9"
+  }
+}

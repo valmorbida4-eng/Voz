@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voz</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="app-header">
+  <div class="header-content">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">♪</span><div><strong>Voz</strong><small>Texto para fala · Higgs TTS</small></div></div>
+    <span id="launcher-status" class="badge" data-state="unverified" role="status">Verificando…</span>
+  </div>
+</header>
+<main>
+  <section class="card" aria-labelledby="server-heading">
+    <div class="section-head">
+      <h2 id="server-heading">Servidor do launcher</h2>
+      <button id="server-refresh">Atualizar estado</button>
+    </div>
+    <label class="line">Modelo principal<select id="server-model"></select></label>
+    <p id="launcher-detail" class="muted">Verificando o launcher…</p>
+    <div class="actions">
+      <button id="server-start" class="primary">Iniciar</button>
+      <button id="server-stop" class="danger">Parar</button>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="text-heading">
+    <div class="section-head">
+      <h2 id="text-heading">Texto</h2>
+      <span id="char-count" class="muted"></span>
+    </div>
+    <label for="text">Cole o roteiro</label>
+    <textarea id="text" rows="8" spellcheck="true" placeholder="Cole aqui o texto que será lido em voz alta."></textarea>
+    <div class="field-action">
+      <label>Nome do arquivo (texto colado)<input id="paste-name" value="voz" spellcheck="false"></label>
+      <button id="open-texts">Abrir textos…</button>
+    </div>
+    <div class="section-head line">
+      <h3>Fila de arquivos</h3>
+      <button id="clear-queue">Limpar fila</button>
+    </div>
+    <ul id="queue" class="queue"></ul>
+  </section>
+
+  <section class="card" aria-labelledby="options-heading">
+    <h2 id="options-heading">Opções de geração</h2>
+    <div class="columns">
+      <div class="field-action">
+        <label>Voz de referência<select id="voice">
+          <option value="padrao">Padrão</option>
+          <option value="alternativa">Alternativa</option>
+          <option value="outro">Outro WAV…</option>
+        </select></label>
+        <button id="pick-voice">Escolher WAV…</button>
+      </div>
+      <div class="field-action">
+        <label>Pasta de saída<input id="out-dir" spellcheck="false" readonly></label>
+        <button id="pick-out">Escolher pasta…</button>
+      </div>
+    </div>
+    <label id="voice-outro-label" class="line" hidden>Arquivo de voz (outro)<input id="voice-outro" spellcheck="false" readonly></label>
+    <fieldset class="line">
+      <legend>Depois de gerar</legend>
+      <label class="check"><input type="radio" name="after-mode" value="stop" checked>Deixar parado</label>
+      <label class="check"><input type="radio" name="after-mode" value="same">Religar o mesmo modelo</label>
+      <label class="check"><input type="radio" name="after-mode" value="other">Carregar outro modelo</label>
+      <label id="after-model-label" hidden>Modelo<select id="after-model"></select></label>
+      <p id="after-warning" class="muted" hidden>Escolha o modelo para carregar no fim.</p>
+    </fieldset>
+    <p id="estimate" class="muted">Sem texto.</p>
+    <div class="actions end">
+      <button id="generate" class="primary">Gerar</button>
+      <button id="cancel" class="danger" disabled>Cancelar</button>
+    </div>
+    <progress id="progress" hidden></progress>
+    <p id="progress-text" class="muted" role="status"></p>
+  </section>
+
+  <section class="card" aria-labelledby="result-heading">
+    <h2 id="result-heading">Resultado</h2>
+    <div id="results" hidden></div>
+    <audio id="player" controls hidden></audio>
+    <p class="line"><span id="result-time" class="muted">Tempo: —</span> · <span id="result-rtf" class="muted">RTF: —</span></p>
+    <div class="actions end"><button id="save-wav" disabled>Salvar WAV…</button></div>
+  </section>
+
+  <details class="card settings">
+    <summary>Configurações</summary>
+    <div class="columns">
+      <div class="field-action"><label>higgs_cli<input id="cfg-exe" spellcheck="false" readonly></label><button id="pick-exe">Selecionar…</button></div>
+      <div class="field-action"><label>Modelo (.gguf)<input id="cfg-model" spellcheck="false" readonly></label><button id="pick-model">Selecionar…</button></div>
+      <div class="field-action"><label>Tokenizador (.json)<input id="cfg-tokenizer" spellcheck="false" readonly></label><button id="pick-tokenizer">Selecionar…</button></div>
+      <div class="field-action"><label>Executável do launcher<input id="cfg-launcher" spellcheck="false" readonly></label><button id="pick-launcher">Selecionar…</button></div>
+      <label>API de controle<input id="cfg-api" spellcheck="false"></label>
+      <label>Token colado<input id="cfg-token" type="password" autocomplete="off" spellcheck="false"></label>
+      <div class="field-action"><label>Arquivo do token<input id="cfg-token-file" spellcheck="false" readonly></label><button id="pick-token-file">Selecionar…</button></div>
+    </div>
+    <div class="actions end"><button id="save-config" class="primary">Salvar configurações</button></div>
+  </details>
+</main>
+<footer><p id="status" role="status" aria-live="polite">Pronto.</p></footer>
+<script src="renderer.js" defer></script>
+</body>
+</html>

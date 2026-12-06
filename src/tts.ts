@@ -21,8 +21,6 @@ export interface DefaultPaths {
   model: string;
   tokenizer: string;
   voices: { padrao: string; alternativa: string };
-  tokenFile: string;
-  launcherExe: string;
 }
 
 function wordCount(text: string): number {
@@ -203,8 +201,19 @@ export function estimate(text: string): { audioSec: number; minSec: number; maxS
   };
 }
 
-/** Chave de cache (sha1) para um trecho, sua voz de referência e o modelo. */
-export function cacheKey(text: string, ref: string, model: string): string {
+/**
+ * Chave de cache (sha1) para um trecho: o texto, a voz de referência, o modelo,
+ * o motor e a transcrição de referência. O motor entra na chave para o mesmo
+ * texto/voz não colidir entre motores diferentes; a transcrição entra porque o
+ * Qwen muda a síntese conforme o `ref_text` do `.txt`.
+ */
+export function cacheKey(
+  text: string,
+  ref: string,
+  model: string,
+  engine: string,
+  refText = '',
+): string {
   return crypto
     .createHash('sha1')
     .update(text)
@@ -212,11 +221,19 @@ export function cacheKey(text: string, ref: string, model: string): string {
     .update(ref)
     .update('\u0000')
     .update(model)
+    .update('\u0000')
+    .update(engine)
+    .update('\u0000')
+    .update(refText)
     .digest('hex');
 }
 
-/** Caminhos padrão por sistema operacional. */
-export function defaultPaths(platform: string, home: string, appData: string): DefaultPaths {
+/**
+ * Caminhos padrão por sistema operacional. No Windows apontam para a instalação
+ * habitual do Higgs; no Linux começam vazios (o usuário compila o HiggsTTS.cpp
+ * e aponta o `higgs_cli` nas Configurações).
+ */
+export function defaultPaths(platform: string): DefaultPaths {
   if (platform === 'win32') {
     return {
       exe: 'C:\\higgs\\HiggsTTS.cpp\\build-vk\\bin\\higgs_cli.exe',
@@ -226,8 +243,6 @@ export function defaultPaths(platform: string, home: string, appData: string): D
         padrao: 'C:\\higgs\\vozes\\voz-padrao.wav',
         alternativa: 'C:\\higgs\\vozes\\voz-alternativa.wav',
       },
-      tokenFile: appData + '\\llama-desktop-launcher\\control-api-token.txt',
-      launcherExe: '',
     };
   }
   return {
@@ -235,7 +250,5 @@ export function defaultPaths(platform: string, home: string, appData: string): D
     model: '',
     tokenizer: '',
     voices: { padrao: '', alternativa: '' },
-    tokenFile: home + '/.config/llama-desktop-launcher/control-api-token.txt',
-    launcherExe: '',
   };
 }

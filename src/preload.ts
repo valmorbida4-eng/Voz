@@ -2,17 +2,22 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 const channels = new Set([
   'state',
+  'resources',
   'save-config',
   'estimate',
   'choose-file',
   'choose-texts',
   'choose-out-dir',
-  'server-start',
-  'server-stop',
   'generate',
   'cancel',
   'read-audio',
   'save-wav',
+  'show-item',
+  'update-check',
+  'update-download',
+  'update-install',
+  'update-last-install',
+  'update-open-release',
 ]);
 
 contextBridge.exposeInMainWorld('voz', {
@@ -22,5 +27,20 @@ contextBridge.exposeInMainWorld('voz', {
   },
   onProgress(listener: (progress: unknown) => void) {
     ipcRenderer.on('progress', (_event, progress: unknown) => listener(progress));
+  },
+  onWarning(listener: (text: string) => void) {
+    ipcRenderer.on('warning', (_event, text: string) => listener(text));
+  },
+  onEngines(listener: (engines: unknown) => void) {
+    ipcRenderer.on('engines', (_event, engines: unknown) => listener(engines));
+  },
+  onResources(listener: (resources: unknown) => void) {
+    ipcRenderer.on('resources', (_event, resources: unknown) => listener(resources));
+  },
+  onUpdate(listener: (update: unknown) => void) {
+    ipcRenderer.on('update', (_event, update: unknown) => listener(update));
+  },
+  onArgs(listener: (payload: unknown) => void) {
+    ipcRenderer.on('args', (_event, payload: unknown) => listener(payload));
   },
 });

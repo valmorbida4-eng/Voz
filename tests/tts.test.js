@@ -166,32 +166,37 @@ test('estimate para 250 palavras devolve 100/110/200', () => {
 // --- cacheKey ------------------------------------------------------------
 
 test('cacheKey é sha1 determinístico e muda com a entrada', () => {
-  const k = tts.cacheKey('texto', 'ref.wav', 'modelo');
+  const k = tts.cacheKey('texto', 'ref.wav', 'modelo', 'higgs');
   assert.match(k, /^[0-9a-f]{40}$/);
-  assert.strictEqual(k, tts.cacheKey('texto', 'ref.wav', 'modelo'));
-  assert.notStrictEqual(k, tts.cacheKey('texto', 'ref.wav', 'outro-modelo'));
+  assert.strictEqual(k, tts.cacheKey('texto', 'ref.wav', 'modelo', 'higgs'));
+  assert.notStrictEqual(k, tts.cacheKey('texto', 'ref.wav', 'outro-modelo', 'higgs'));
+  assert.notStrictEqual(k, tts.cacheKey('texto', 'ref.wav', 'modelo', 'qwen'));
+});
+
+test('cacheKey muda com a transcrição de referência (Qwen)', () => {
+  const a = tts.cacheKey('texto', 'ref.wav', 'modelo', 'qwen', 'Fala A.');
+  assert.strictEqual(a, tts.cacheKey('texto', 'ref.wav', 'modelo', 'qwen', 'Fala A.'));
+  assert.notStrictEqual(a, tts.cacheKey('texto', 'ref.wav', 'modelo', 'qwen', 'Fala B.'));
+  assert.notStrictEqual(a, tts.cacheKey('texto', 'ref.wav', 'modelo', 'qwen'));
 });
 
 // --- defaultPaths --------------------------------------------------------
 
-test('defaultPaths linux começa vazio e usa ~/.config para o token', () => {
-  const p = tts.defaultPaths('linux', '/home/u', '/home/u/.config');
+test('defaultPaths linux começa vazio', () => {
+  const p = tts.defaultPaths('linux');
   assert.strictEqual(p.exe, '');
   assert.strictEqual(p.model, '');
   assert.strictEqual(p.tokenizer, '');
-  assert.ok(p.tokenFile.includes('.config'));
-  assert.ok(p.tokenFile.includes('llama-desktop-launcher'));
-  assert.ok(p.tokenFile.endsWith('control-api-token.txt'));
+  assert.deepStrictEqual(p.voices, { padrao: '', alternativa: '' });
 });
 
 test('defaultPaths win32 usa os padrões do spec', () => {
-  const p = tts.defaultPaths('win32', 'C:\\Users\\usuario', 'C:\\Users\\usuario\\AppData\\Roaming');
+  const p = tts.defaultPaths('win32');
   assert.strictEqual(p.exe, 'C:\\higgs\\HiggsTTS.cpp\\build-vk\\bin\\higgs_cli.exe');
   assert.strictEqual(p.model, 'C:\\models\\HiggsTTS3\\higgs-v3-tts-q8_0.gguf');
   assert.strictEqual(p.tokenizer, 'C:\\models\\HiggsTTS3\\higgs_tts_v3_tokenizer.json');
   assert.strictEqual(p.voices.padrao, 'C:\\higgs\\vozes\\voz-padrao.wav');
   assert.strictEqual(p.voices.alternativa, 'C:\\higgs\\vozes\\voz-alternativa.wav');
-  assert.ok(p.tokenFile.includes('llama-desktop-launcher'));
 });
 
 // --- constante -----------------------------------------------------------

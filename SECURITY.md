@@ -10,32 +10,43 @@ de origem externa; o renderizador roda com `contextIsolation`, `sandbox`
 e sem integração Node, e só acessa o processo principal pelos canais
 explicitamente expostos, com verificação do remetente.
 
-O token de controle do launcher é lido da variável
-`DEPTRIAGEM_LAUNCHER_TOKEN` ou do arquivo `control-api-token.txt` do
-perfil do launcher. Um token colado na interface fica gravado em
-`config.json` no perfil do usuário (`%APPDATA%\Voz` no Windows), sem
-criptografia adicional; prefira o arquivo ou a variável de ambiente em
-máquinas compartilhadas. O token não aparece em logs nem em arquivos de
-áudio. A API de controle deve permanecer ligada apenas em `127.0.0.1`. A
-Voz aceita só `http://` em `127.0.0.1`, `localhost` ou `[::1]`, sem
-usuário/senha, caminho, consulta ou fragmento, e recusa redirecionamentos;
-cada pedido tem prazo de 5 s e a espera total pelo launcher, de 60 s.
-Cancelar a geração aborta os pedidos pendentes.
+A Voz não fala com a API de controle do launcher: não usa token, endereço
+nem executável do launcher. A geração só gera; nenhum serviço do launcher é
+iniciado, parado ou consultado. Pela linha de comando (`--engine`/`--model`,
+o contrato com que o launcher abre a Voz) só entram a seleção de motores e um
+modelo de Higgs da sessão, sem privilégio extra. Cancelar a geração encerra
+apenas os processos desta geração (o `higgs_cli` e o worker Python).
 
-Os caminhos de executáveis, modelo, tokenizador, arquivo de token, WAV de
-referência e pasta de saída só podem ser definidos por diálogos nativos do
-processo principal; o renderizador nunca envia um valor de caminho. A
-configuração lida do disco é validada (caminhos absolutos e a pasta de
-saída não pode ser a raiz de um volume); valores inválidos voltam ao padrão.
+Os motores locais (Chatterbox/Qwen/Kokoro) rodam por um worker Python
+próprio (`python/voz_worker.py`) iniciado sem shell, com o caminho do Python
+escolhido por diálogo nativo. A comunicação é por linhas JSON em stdin/stdout
+(nenhuma porta é aberta) e cada motor é descarregado ao fim da sua parte.
+Cancelar encerra a árvore do processo Python desta geração (`killChild`).
+
+Os caminhos de executáveis, modelo, tokenizador, Python, WAV de referência e
+pasta de saída só podem ser definidos por diálogos nativos do processo
+principal; o renderizador nunca envia um valor de caminho. A configuração
+lida do disco é validada (caminhos absolutos e a pasta de saída não pode ser
+a raiz de um volume); valores inválidos voltam ao padrão.
+
+A verificação de atualizações é a única conexão de saída do processo
+principal: consulta a API de releases do GitHub (`https://api.github.com`) e,
+no Windows, baixa o instalador e o `.sha256` da release por `https://` do
+GitHub. O download é recusado se redirecionar para endereço não HTTPS, o
+tamanho tem limite e o SHA-256 é conferido tanto contra o digest informado
+pela API quanto contra o arquivo `.sha256` publicado. A instalação integrada
+roda um auxiliar do PowerShell que espera a Voz fechar, confere de novo o
+SHA-256 do instalador e registra o resultado em `updates/last-update.json`.
+No Linux nada é baixado: a Voz só avisa e abre a página da release. A janela
+continua sem acesso de rede (CSP com `connect-src 'none'`).
 
 A leitura de áudio pela interface é restrita à pasta de cache e à pasta
 de saída configurada e aceita apenas arquivos `.wav`. Caminhos são
 comparados pelo caminho real e links simbólicos são recusados; ao gravar o
 WAV final, um destino que seja link simbólico é recusado e a gravação usa
-arquivo temporário na mesma pasta, seguida de renomeação. Processos filhos (`higgs_cli` e launcher) são
-abertos sem shell, com argumentos em array; cancelar encerra somente o
-PID do filho atual. O servidor do launcher só é parado pela API de
-controle, nunca por PID ou nome de processo.
+arquivo temporário na mesma pasta, seguida de renomeação. Processos filhos
+(`higgs_cli` e worker Python) são abertos sem shell, com argumentos em array;
+cancelar encerra somente a árvore do filho atual.
 
 Textos, áudios gerados, cache de trechos e configurações ficam no perfil
 do usuário e na pasta de saída escolhida, fora do código do projeto.

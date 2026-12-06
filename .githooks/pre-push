@@ -1,0 +1,33 @@
+#!/bin/sh
+# Trava local de branch (Planta, Setor G), para o plano Free do GitHub em repositório privado.
+# Bloqueia: push direto em main, force-push em developer e apagar main ou developer.
+# Liberado: o primeiro push de main e de developer, branches curtas e tags.
+# Ative uma vez em cada clone: git config core.hooksPath .githooks
+
+recusar() {
+  echo "PUSH RECUSADO: $1" >&2
+  echo "Fluxo do padrão: developer -> Pull Request -> main." >&2
+  exit 1
+}
+
+while read -r _ref_local sha_local ref_remoto sha_remoto; do
+  case "$ref_remoto" in
+    refs/heads/main) branch=main ;;
+    refs/heads/developer) branch=developer ;;
+    *) continue ;;
+  esac
+
+  # SHA-256 usa 64 caracteres: compara só o conteúdo, não o tamanho
+  case "$sha_local" in *[!0]*) ;; *) recusar "a branch $branch não pode ser apagada." ;; esac
+  case "$sha_remoto" in *[!0]*) ;; *) continue ;; esac
+
+  [ "$branch" = main ] && recusar "push direto em main. Abra um Pull Request a partir de developer."
+
+  if ! git cat-file -e "$sha_remoto" 2>/dev/null; then
+    recusar "o remoto tem commits que você não tem em $branch. Rode git pull antes."
+  fi
+  git merge-base --is-ancestor "$sha_remoto" "$sha_local" \
+    || recusar "force-push em $branch."
+done
+
+exit 0

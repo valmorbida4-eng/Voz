@@ -1,16 +1,27 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { defaultPaths, estimate, MAX_CHARS, type DefaultPaths } from './tts';
-import { Runner, pruneCache, type RunnerJob, type RunnerProgress, type RunnerResult } from './runner';
+import { defaultPaths, estimate, MAX_CHARS, splitText, type DefaultPaths } from './tts';
 import {
-  LauncherClient,
-  ensureLauncher,
-  spawnDetached,
-  withGpuFree,
-  readToken,
-} from './launcher';
+  HiggsSynth,
+  PySynth,
+  Runner,
+  pruneCache,
+  type RunnerJob,
+  type RunnerProgress,
+  type RunnerResult,
+  type Synth,
+} from './runner';
+import { PyWorker, type ProbeEngines } from './py_worker';
+import { ENGINES, TYPICAL_RTF, listVoices, offersOwnVoice, type EngineId } from './engines';
+import {
+  checkResources,
+  readRam,
+  readVram,
+  type RamInfo,
+  type VramInfo,
+} from './resources';
+import { parseArgs, type ParsedArgs } from './args';
 import {
   applyCommon,
   defaultConfig,
@@ -18,20 +29,64 @@ import {
   loadConfig as mergeStoredConfig,
   outDirOk,
   pathFieldOk,
+  readEngines,
   trimmed,
   type Config,
 } from './config';
+import {
+  checkUpdate,
+  fetchUpdate,
+  lastInstall,
+  launchVerifiedUpdate,
+  repository as updateRepository,
+  type Update,
+} from './updates';
 
 type Input = Record<string, unknown>;
 
 const CONFIG_FILE = 'config.json';
 const CACHE_DIR = 'tts-cache';
-const LAUNCH_TIMEOUT_MS = 60000;
+const PROBE_TIMEOUT_MS = 30000;
+const UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const ENGINE_ORDER: EngineId[] = ['chatterbox', 'higgs', 'qwen', 'kokoro'];
 
 let win: BrowserWindow | undefined;
 let config: Config;
 let runner: Runner | undefined;
-let generationClient: LauncherClient | undefined;
+let generationCancelled = false;
+let closeConfirmed = false;
+let closeInFlight = false;
+let quitReady = false;
+let shutdownPromise: Promise<void> | undefined;
+/** Modelo do Higgs informado por `--model`: só nesta sessão, sem gravar. */
+let sessionModel: string | undefined;
+let updateTimer: NodeJS.Timeout | undefined;
+let currentUpdate: Update | undefined;
+let verifiedAsset: { path: string; version: string; digest: string } | undefined;
+
+interface EngineInfo {
+  id: EngineId;
+  label: string;
+  resource: 'gpu' | 'cpu';
+  ownVoice: boolean;
+  available: boolean;
+  reason: string | null;
+  detail: string | null;
+}
+
+interface ProbeCache {
+  python: string;
+  engines: ProbeEngines | null;
+  error: string | null;
+}
+
+let probeCache: ProbeCache | undefined;
+let probeInFlight: Promise<void> | undefined;
+
+/** Última medição de RAM/VRAM, com prazo curto para não repetir o PowerShell. */
+const RESOURCES_TTL_MS = 5000;
+let resourcesCache: { at: number; ram: RamInfo | null; vram: VramInfo | null } | undefined;
+let resourcesInFlight: Promise<{ ram: RamInfo | null; vram: VramInfo | null }> | undefined;
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -45,12 +100,21 @@ function cacheDir(): string {
   return path.join(app.getPath('userData'), CACHE_DIR);
 }
 
+function dataDir(): string {
+  return app.getPath('userData');
+}
+
 function baseDefaults(): DefaultPaths {
-  return defaultPaths(process.platform, os.homedir(), app.getPath('appData'));
+  return defaultPaths(process.platform);
+}
+
+function workerScript(): string {
+  const root = app.isPackaged ? process.resourcesPath : app.getAppPath();
+  return path.join(root, 'python', 'voz_worker.py');
 }
 
 function currentDefaults(): Config {
-  return defaultConfig(baseDefaults(), app.getPath('documents'));
+  return defaultConfig(baseDefaults(), app.getPath('documents'), process.platform);
 }
 
 /** Lê a config do disco validando caminhos e o endereço loopback da API. */
@@ -68,20 +132,153 @@ function persistConfig(): void {
   fs.writeFileSync(configFile(), JSON.stringify(config, null, 2), 'utf8');
 }
 
-function resolveRef(): string {
-  const d = baseDefaults();
-  if (config.voice === 'outro') return config.voiceOutro;
-  return config.voice === 'alternativa' ? d.voices.alternativa : d.voices.padrao;
+function send(channel: string, payload: unknown): void {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function makeClient(): LauncherClient {
-  const token = readToken(process.env, config.tokenFile) || config.token;
-  if (!token) {
-    throw new Error(
-      'Token de controle ausente. Informe-o nas Configurações ou ligue a API de controle no card 08 do launcher.',
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(label)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
     );
+  });
+}
+
+/** Sonda o Python (importlib) e guarda quais motores estão instalados. */
+async function runProbe(python: string): Promise<void> {
+  const worker = new PyWorker({ python, script: workerScript() });
+  try {
+    const engines = await withTimeout(
+      worker.probe(),
+      PROBE_TIMEOUT_MS,
+      'O Python não respondeu no prazo ao verificar os motores.',
+    );
+    probeCache = { python, engines, error: null };
+  } catch (err) {
+    probeCache = { python, engines: null, error: message(err) };
+  } finally {
+    await worker.kill();
   }
-  return new LauncherClient({ baseUrl: config.apiUrl, token });
+  send('engines', engineInfos());
+}
+
+/** Inicia (uma vez) a sondagem do Python configurado. */
+function ensureProbe(): void {
+  if (!config.python) {
+    probeCache = { python: '', engines: null, error: 'Python não configurado.' };
+    return;
+  }
+  if (probeCache && probeCache.python === config.python) return;
+  if (!probeInFlight) {
+    probeInFlight = runProbe(config.python).finally(() => {
+      probeInFlight = undefined;
+    });
+  }
+}
+
+/**
+ * Disponibilidade de cada motor. `reason` é a razão curta e humana exibida na
+ * tela; `detail` guarda o texto técnico (stderr e afins) para "Ver detalhes".
+ */
+function engineInfos(): EngineInfo[] {
+  return ENGINE_ORDER.map((id) => {
+    const meta = ENGINES[id];
+    const base = {
+      id,
+      label: meta.label,
+      resource: meta.resource,
+      ownVoice: meta.ownVoice,
+      detail: null as string | null,
+    };
+    if (id === 'higgs') {
+      if (!config.exe || !higgsModel() || !config.tokenizer) {
+        return { ...base, available: false, reason: 'Configure o higgs_cli em Configurações' };
+      }
+      return { ...base, available: true, reason: null };
+    }
+    if (!config.python) {
+      return { ...base, available: false, reason: 'Configure o Python em Configurações' };
+    }
+    const probe = probeCache;
+    if (!probe || probe.python !== config.python) {
+      return { ...base, available: false, reason: 'Verificando o Python…' };
+    }
+    if (probe.error) {
+      return { ...base, available: false, reason: 'Python não pôde iniciar o motor', detail: probe.error };
+    }
+    const ok = Boolean(probe.engines && probe.engines[id as keyof ProbeEngines]);
+    return { ...base, available: ok, reason: ok ? null : 'Pacote não instalado no Python' };
+  });
+}
+
+function availableIds(): EngineId[] {
+  return engineInfos().filter((info) => info.available).map((info) => info.id);
+}
+
+/** Motores padrão quando nada está marcado: Chatterbox se houver, senão Higgs. */
+function defaultEngines(): EngineId[] {
+  const available = availableIds();
+  if (available.includes('chatterbox')) return ['chatterbox'];
+  if (available.includes('higgs')) return ['higgs'];
+  return available.slice(0, 1);
+}
+
+function effectiveEngines(): EngineId[] {
+  return config.engines.length ? config.engines : defaultEngines();
+}
+
+function voicesDir(): string {
+  const padrao = baseDefaults().voices.padrao;
+  return padrao ? path.dirname(padrao) : '';
+}
+
+function voiceList() {
+  return listVoices(voicesDir());
+}
+
+/** Modelo efetivo do Higgs: o `--model` da sessão tem prioridade sobre a config. */
+function higgsModel(): string {
+  return sessionModel ?? config.model;
+}
+
+/** Referência de voz do motor: WAV + transcrição (o Qwen usa o `.txt`). */
+function resolveRef(
+  engine: EngineId,
+  engines: EngineId[],
+): { ref: string | null; refText: string | null } {
+  if (engine === 'kokoro') return { ref: null, refText: null };
+  if (config.voice === 'own') {
+    if (!offersOwnVoice(engines)) {
+      throw new Error('A voz própria do modelo só vale quando só o Chatterbox está marcado.');
+    }
+    return { ref: null, refText: null };
+  }
+  if (config.voice === 'outro') {
+    if (!config.voiceOutro) throw new Error('Escolha o WAV da voz nas Configurações.');
+    return { ref: config.voiceOutro, refText: null };
+  }
+  const found = voiceList().find((voice) => voice.id === config.voice);
+  if (!found) throw new Error('A voz escolhida não está mais disponível.');
+  return { ref: found.wav, refText: found.refText };
+}
+
+function engineModel(engine: EngineId): string {
+  return engine === 'higgs' ? higgsModel() : engine;
+}
+
+function makeSynth(engine: EngineId): Synth {
+  if (engine === 'higgs') {
+    return new HiggsSynth({ exe: config.exe, model: higgsModel(), tokenizer: config.tokenizer });
+  }
+  return new PySynth(new PyWorker({ python: config.python, script: workerScript() }), engine);
 }
 
 function safeName(name: string): string {
@@ -146,17 +343,59 @@ function normalizeJobs(input: Input): { name: string; text: string }[] {
   return jobs;
 }
 
-async function appState() {
-  let launcher: unknown;
-  try {
-    launcher = await makeClient().state();
-  } catch (err) {
-    launcher = { error: message(err) };
+/**
+ * Quantos trechos um job realmente gera: zero quando o texto é vazio ou passa
+ * do limite (o `Runner` pula esses casos sem reportar progresso).
+ */
+function jobChunks(text: string): number {
+  if (!text.replace(/^\uFEFF/, '').trim()) return 0;
+  if (text.length > MAX_CHARS) return 0;
+  return splitText(text).reduce((total, paragraph) => total + paragraph.length, 0);
+}
+
+/** Motores marcados: os informados na tela ou, sem eles, os efetivos. */
+function selectedEngines(input: Input): EngineId[] {
+  const requested = readEngines(input.engines);
+  return requested && requested.length ? requested : effectiveEngines();
+}
+
+/**
+ * Lê RAM e VRAM (com cache de 5 s para não repetir o PowerShell) e compara com
+ * os motores marcados. `vram` é assíncrono; a leitura nunca bloqueia a geração.
+ */
+async function readRawResources(): Promise<{ ram: RamInfo | null; vram: VramInfo | null }> {
+  if (resourcesCache && Date.now() - resourcesCache.at < RESOURCES_TTL_MS) {
+    return { ram: resourcesCache.ram, vram: resourcesCache.vram };
   }
+  if (!resourcesInFlight) {
+    resourcesInFlight = (async () => {
+      const ram = readRam();
+      const vram = await readVram();
+      resourcesCache = { at: Date.now(), ram, vram };
+      return { ram, vram };
+    })().finally(() => {
+      resourcesInFlight = undefined;
+    });
+  }
+  return resourcesInFlight;
+}
+
+/** Estado de memória para a tela: RAM/VRAM medidos e o diagnóstico dos motores. */
+async function resourceState(input: Input) {
+  const engines = selectedEngines(input);
+  const { ram, vram } = await readRawResources();
+  return { ram, vram, engines, check: checkResources(engines, ram, vram) };
+}
+
+async function appState() {
+  ensureProbe();
   return {
     config,
     defaults: baseDefaults(),
-    launcher,
+    engines: engineInfos(),
+    selectedEngines: effectiveEngines(),
+    voices: voiceList(),
+    resources: await resourceState({}),
     busy: Boolean(runner?.busy),
     platform: process.platform,
     maxChars: MAX_CHARS,
@@ -167,14 +406,15 @@ async function appState() {
 function saveConfig(input: Input): Config {
   config = applyCommon(config, input);
   persistConfig();
+  ensureProbe();
   return config;
 }
 
 /**
  * Diálogo nativo de arquivo. O caminho escolhido é gravado pelo processo
  * principal no campo indicado por `target` (`exe`, `model`, `tokenizer`,
- * `launcherExe`, `tokenFile` ou `voiceOutro`); o renderizador nunca envia o
- * valor do caminho, apenas o destino.
+ * `python` ou `voiceOutro`); o renderizador nunca envia o valor do caminho,
+ * apenas o destino.
  */
 async function chooseFile(input: Input): Promise<string | null> {
   if (!win) throw new Error('Janela indisponível.');
@@ -202,6 +442,7 @@ async function chooseFile(input: Input): Promise<string | null> {
   }
   config = { ...config, [target]: picked };
   persistConfig();
+  if (target === 'python') ensureProbe();
   return picked;
 }
 
@@ -240,77 +481,170 @@ async function chooseOutDir(): Promise<string | null> {
   return picked;
 }
 
-async function serverStart(input: Input) {
-  const model = trimmed(input.model);
-  if (!model) throw new Error('Escolha um modelo para iniciar.');
-  const client = makeClient();
-  await ensureLauncher(client, config.launcherExe, spawnDetached, LAUNCH_TIMEOUT_MS);
-  await client.start(model);
-  return client.state();
-}
-
-async function serverStop() {
-  const client = makeClient();
-  await ensureLauncher(client, config.launcherExe, spawnDetached, LAUNCH_TIMEOUT_MS);
-  await client.stop();
-  return client.state();
-}
-
+/**
+ * Gera os WAVs para cada motor marcado, em sequência: motor por motor, arquivo
+ * por arquivo, trecho por trecho — nunca dois ao mesmo tempo. A parte de um
+ * motor Python é descarregada (worker encerrado) antes do próximo.
+ */
 async function generate(input: Input): Promise<RunnerResult[]> {
   if (runner?.busy) throw new Error('Já existe uma geração em andamento.');
-  const ref = resolveRef();
-  if (!ref) throw new Error('Escolha a voz de referência nas Configurações.');
-  if (!config.exe || !config.model || !config.tokenizer) {
-    throw new Error('Configure o higgs_cli, o modelo e o tokenizador nas Configurações.');
-  }
   if (!config.outDir) throw new Error('Escolha a pasta de saída.');
+
+  const infos = engineInfos();
+  const requested = readEngines(input.engines) ?? config.engines;
+  const engines = requested.length ? requested : defaultEngines();
+  if (engines.length === 0) {
+    throw new Error('Nenhum motor disponível. Configure o Python ou o Higgs nas Configurações.');
+  }
+  for (const id of engines) {
+    const info = infos.find((item) => item.id === id);
+    if (!info || !info.available) {
+      throw new Error(`Motor ${ENGINES[id].label} indisponível: ${info?.reason ?? 'indisponível'}.`);
+    }
+  }
 
   const jobs = normalizeJobs(input);
   if (jobs.length === 0) throw new Error('Nada para gerar.');
 
-  const used = new Set<string>();
-  const runnerJobs: RunnerJob[] = [];
-  for (const job of jobs) {
-    const base = safeName(job.name);
-    let out = path.join(config.outDir, base + '.wav');
-    let n = 2;
-    while (used.has(out.toLowerCase())) {
-      out = path.join(config.outDir, `${base}-${n++}.wav`);
-    }
-    used.add(out.toLowerCase());
-    runnerJobs.push({ name: job.name, text: job.text, ref, out });
+  const ignoreCache = input.regenerate === true;
+
+  if (
+    JSON.stringify(config.engines) !== JSON.stringify(engines)
+  ) {
+    config = { ...config, engines };
+    persistConfig();
   }
 
-  const active = new Runner({
-    exe: config.exe,
-    model: config.model,
-    tokenizer: config.tokenizer,
-    cacheDir: cacheDir(),
-  });
-  runner = active;
+  // Uma voz por motor (o Qwen usa a transcrição do `.txt` como ref_text).
+  const refs = new Map<EngineId, { ref: string | null; refText: string | null }>();
+  for (const engine of engines) refs.set(engine, resolveRef(engine, engines));
 
-  const client = makeClient();
-  generationClient = client;
+  const multi = engines.length > 1;
+  const used = new Set<string>();
+  const engineJobs = new Map<EngineId, RunnerJob[]>();
+  for (const engine of engines) {
+    const list: RunnerJob[] = [];
+    for (const job of jobs) {
+      const base = safeName(job.name);
+      const suffix = multi ? '-' + engine : '';
+      let out = path.join(config.outDir, base + suffix + '.wav');
+      let n = 2;
+      while (used.has(out.toLowerCase())) {
+        out = path.join(config.outDir, `${base}${suffix}-${n++}.wav`);
+      }
+      used.add(out.toLowerCase());
+      const voice = refs.get(engine)!;
+      list.push({
+        name: base + suffix,
+        text: job.text,
+        ref: voice.ref,
+        refText: voice.refText,
+        out,
+      });
+    }
+    engineJobs.set(engine, list);
+  }
+
+  generationCancelled = false;
+  const results: RunnerResult[] = [];
+
+  // Plano da fita de trechos: quantos trechos cada motor gera na sequência.
+  const enginePlans = engines.map((engine) =>
+    (engineJobs.get(engine) ?? []).map((job) => jobChunks(job.text)),
+  );
+  const engineChunks = enginePlans.map((counts) => counts.reduce((sum, n) => sum + n, 0));
+  const totalChunks = engineChunks.reduce((sum, n) => sum + n, 0);
+  send('progress', {
+    phase: 'plan',
+    engineList: engines,
+    engineChunks,
+    totalChunks,
+  });
+
   try {
-    await ensureLauncher(client, config.launcherExe, spawnDetached, LAUNCH_TIMEOUT_MS);
-    return await withGpuFree(
-      client,
-      () =>
-        active.run(runnerJobs, (progress: RunnerProgress) => {
-          if (win && !win.isDestroyed()) win.webContents.send('progress', progress);
-        }),
-      config.after,
-    );
+    for (let index = 0; index < engines.length; index++) {
+      if (generationCancelled) break;
+      const engine = engines[index];
+      const engineLabel = ENGINES[engine].label;
+      const synth = makeSynth(engine);
+      const base = engineChunks.slice(0, index).reduce((sum, n) => sum + n, 0);
+      // Avisa que o modelo deste motor está sendo carregado (worker Python).
+      send('progress', {
+        phase: 'loading',
+        engine,
+        engineLabel,
+        engineIndex: index + 1,
+        engines: engines.length,
+        engineList: engines,
+        engineChunks,
+        totalChunks,
+        doneChunks: base,
+      });
+      await synth.load?.();
+      const active = new Runner({
+        synth,
+        model: engineModel(engine),
+        engine,
+        cacheDir: cacheDir(),
+        ignoreCache,
+      });
+      runner = active;
+      const fileCounts = enginePlans[index];
+      const onProgress = (progress: RunnerProgress) => {
+        let within = progress.chunk;
+        for (let f = 0; f < progress.file - 1 && f < fileCounts.length; f++) within += fileCounts[f];
+        const globalChunk = base + within;
+        send('progress', {
+          ...progress,
+          phase: 'generating',
+          engine,
+          engineLabel,
+          engineIndex: index + 1,
+          engines: engines.length,
+          engineList: engines,
+          engineChunks,
+          totalChunks,
+          doneChunks: globalChunk - 1,
+          currentChunk: globalChunk,
+        });
+      };
+      try {
+        results.push(...(await active.run(engineJobs.get(engine)!, onProgress)));
+      } finally {
+        // Aguarda o descarregamento do motor atual (encerra o worker Python ou
+        // o higgs_cli) antes de iniciar o próximo.
+        await synth.cancel();
+        if (runner === active) runner = undefined;
+      }
+    }
+    return results;
   } finally {
-    if (generationClient === client) generationClient = undefined;
-    if (runner === active) runner = undefined;
+    runner = undefined;
+    generationCancelled = false;
   }
 }
 
+/** Pede o cancelamento sem esperar: usado pelo botão Cancelar da tela. */
 function cancel(): { busy: boolean } {
-  runner?.cancel();
-  generationClient?.abort();
+  generationCancelled = true;
+  void runner?.cancel().catch(() => undefined);
   return { busy: Boolean(runner?.busy) };
+}
+
+/**
+ * Cancela a geração e AGUARDA o fim dos processos filhos (worker Python ou
+ * higgs_cli) antes de continuar — inclusive na saída do app.
+ */
+async function cancelGeneration(): Promise<void> {
+  if (!runner) return;
+  generationCancelled = true;
+  await runner.cancel();
+}
+
+/** Centraliza a saída: cancelar a geração e esperar os filhos, uma vez só. */
+function shutdown(): Promise<void> {
+  if (!shutdownPromise) shutdownPromise = cancelGeneration();
+  return shutdownPromise;
 }
 
 function readAudio(input: Input): { data: Buffer; mime: string } {
@@ -342,17 +676,80 @@ async function saveWav(input: Input): Promise<string | null> {
 function handlers(): Record<string, (input: Input) => unknown> {
   return {
     state: () => appState(),
+    resources: (input) => resourceState(input),
     'save-config': (input) => saveConfig(input),
-    estimate: (input) => estimate(typeof input.text === 'string' ? input.text : ''),
+    estimate: (input) => {
+      const text = typeof input.text === 'string' ? input.text : '';
+      const base = estimate(text);
+      const requested = readEngines(input.engines) ?? [];
+      const engines = requested.length ? requested : effectiveEngines();
+      let minSec = 0;
+      let maxSec = 0;
+      for (const id of engines) {
+        const range = TYPICAL_RTF[id];
+        minSec += base.audioSec * range.min;
+        maxSec += base.audioSec * range.max;
+      }
+      return { audioSec: base.audioSec, minSec: Math.round(minSec), maxSec: Math.round(maxSec) };
+    },
     'choose-file': (input) => chooseFile(input),
     'choose-texts': () => chooseTexts(),
     'choose-out-dir': () => chooseOutDir(),
-    'server-start': (input) => serverStart(input),
-    'server-stop': () => serverStop(),
     generate: (input) => generate(input),
     cancel: () => cancel(),
     'read-audio': (input) => readAudio(input),
     'save-wav': (input) => saveWav(input),
+    'show-item': (input) => {
+      // Só abre no gerenciador de arquivos itens da pasta de saída ou do cache.
+      const file = allowedPath(input.path);
+      if (!fs.existsSync(file)) throw new Error('Arquivo não encontrado.');
+      shell.showItemInFolder(file);
+    },
+    'update-check': async () => {
+      currentUpdate = await checkUpdate();
+      return currentUpdate;
+    },
+    'update-download': async () => {
+      const update = currentUpdate;
+      if (!update?.version || !update.sha256) throw new Error('Consulte as releases primeiro.');
+      const assetPath = await fetchUpdate(update, path.join(dataDir(), 'updates'));
+      verifiedAsset = { path: assetPath, version: update.version, digest: update.sha256 };
+      if (process.platform !== 'win32') shell.showItemInFolder(assetPath);
+      return {
+        asset: assetPath,
+        canInstall: app.isPackaged && process.platform === 'win32',
+      };
+    },
+    'update-install': async () => {
+      const asset = verifiedAsset;
+      if (!app.isPackaged || !asset || process.platform !== 'win32' || !win) {
+        throw new Error('Atualização verificada não disponível.');
+      }
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question',
+        title: 'Atualizar Voz',
+        buttons: ['Cancelar', 'Abrir instalador'],
+        defaultId: 0,
+        cancelId: 0,
+        message: 'Salve o trabalho aberto antes de atualizar.',
+        detail: 'O Voz fechará e o instalador será exibido.',
+      });
+      if (!response) return false;
+      await launchVerifiedUpdate(
+        asset.path,
+        process.execPath,
+        asset.digest,
+        asset.version,
+        path.join(dataDir(), 'updates'),
+      );
+      setImmediate(() => app.quit());
+      return true;
+    },
+    'update-last-install': () => lastInstall(path.join(dataDir(), 'updates')),
+    'update-open-release': () => {
+      const url = currentUpdate?.url || `https://github.com/${updateRepository}/releases`;
+      void shell.openExternal(url);
+    },
   };
 }
 
@@ -376,15 +773,119 @@ function registerHandlers(): void {
   }
 }
 
-function createWindow(): void {
+/** Verifica atualizações (ao abrir e uma vez por dia) se a opção estiver ligada. */
+async function autoCheckUpdate(): Promise<void> {
+  if (!config.updateCheck) return;
+  try {
+    currentUpdate = await checkUpdate();
+    send('update', currentUpdate);
+  } catch (err) {
+    send('update', { status: 'error', current: '', url: '', error: message(err) });
+  }
+}
+
+function scheduleUpdates(): void {
+  void autoCheckUpdate();
+  if (updateTimer) clearInterval(updateTimer);
+  updateTimer = setInterval(() => {
+    void autoCheckUpdate();
+  }, UPDATE_INTERVAL_MS);
+  updateTimer.unref?.();
+}
+
+/**
+ * Ao fechar a janela, cancela a geração em andamento e AGUARDA o fim dos
+ * processos filhos antes de fechar. Fechamentos já confirmados seguem direto.
+ */
+async function onWindowClose(event: Electron.Event): Promise<void> {
+  if (closeConfirmed) return;
+  event.preventDefault();
+  if (closeInFlight) return;
+  closeInFlight = true;
+  try {
+    await shutdown();
+    closeConfirmed = true;
+    win?.close();
+  } finally {
+    closeInFlight = false;
+  }
+}
+
+/** "Aberto pelo launcher: Higgs (modelo higgs-v3-tts-q8_0.gguf)" para o aviso da tela. */
+function describeLaunchArgs(engines: EngineId[] | null, model: string | null): string | null {
+  const labels = (engines ?? []).map((id) => ENGINES[id].label).join(', ');
+  const file = model ? path.basename(model) : '';
+  let detail: string;
+  if (labels && file) detail = `${labels} (modelo ${file})`;
+  else if (labels) detail = labels;
+  else if (file) detail = `modelo ${file}`;
+  else return null;
+  return 'Aberto pelo launcher: ' + detail;
+}
+
+/**
+ * Aplica os argumentos de linha de comando (`--engine`/`--model`) à sessão.
+ * Motores conhecidos e disponíveis são marcados na tela; id desconhecido ou
+ * indisponível gera aviso e não altera a seleção. O modelo do Higgs vale só
+ * nesta sessão (nunca é gravado). Avisa na tela que o Voz foi aberto pelo
+ * launcher e traz a janela para frente.
+ */
+async function applyArgs(parsed: ParsedArgs): Promise<void> {
+  if (!config) return;
+  const warnings = [...parsed.warnings];
+  let engines: EngineId[] | null = null;
+
+  if (parsed.model) {
+    sessionModel = parsed.model;
+    if (!engineInfos().find((info) => info.id === 'higgs')?.available) {
+      warnings.push('O modelo informado (--model) só se aplica ao Higgs, que está indisponível.');
+    }
+  }
+
+  if (parsed.engines.length || parsed.unknown.length) {
+    ensureProbe();
+    if (probeInFlight) await probeInFlight.catch(() => undefined);
+    const available = new Set(availableIds());
+    const unavailable = parsed.engines.filter((id) => !available.has(id));
+    if (parsed.unknown.length || unavailable.length) {
+      for (const id of unavailable) {
+        const info = engineInfos().find((item) => item.id === id);
+        warnings.push(`Motor ${ENGINES[id].label} indisponível${info?.reason ? ': ' + info.reason : '.'}`);
+      }
+    } else if (parsed.engines.length) {
+      config = { ...config, engines: parsed.engines };
+      engines = parsed.engines;
+    }
+  }
+
+  const announcement = describeLaunchArgs(engines, parsed.model);
+  send('args', { engines, warnings, announcement });
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    // O Windows bloqueia focus() vindo de outro processo; subir a janela por
+    // um instante a traz para a frente do launcher.
+    win.setAlwaysOnTop(true);
+    win.moveTop();
+    win.focus();
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) win.setAlwaysOnTop(false);
+    }, 300);
+  }
+}
+
+async function createWindow(): Promise<void> {
+  const iconFile = path.join(__dirname, 'icon.png');
   win = new BrowserWindow({
-    width: 980,
-    height: 840,
+    width: 960,
+    height: 1000,
     minWidth: 720,
     minHeight: 560,
     title: 'Voz',
+    // Ícone da janela gerado a partir de src/assets/logo.svg (build/icon.png).
+    ...(fs.existsSync(iconFile) ? { icon: iconFile } : {}),
     autoHideMenuBar: true,
-    backgroundColor: '#0e151a',
+    backgroundColor: '#1B2230',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -397,25 +898,36 @@ function createWindow(): void {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  win.on('close', (event) => {
+    void onWindowClose(event);
+  });
   win.on('closed', () => {
     win = undefined;
   });
-  void win.loadFile(path.join(__dirname, 'index.html'));
+  await win.loadFile(path.join(__dirname, 'index.html'));
 }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!win) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+  app.on('second-instance', (_event, argv) => {
+    void applyArgs(parseArgs(argv));
+  });
+  app.on('before-quit', (event) => {
+    // Saída centralizada (janela, atualização ou app.quit()): cancelar a geração
+    // e esperar os processos filhos antes de liberar o fechamento.
+    if (quitReady) return;
+    event.preventDefault();
+    closeConfirmed = true;
+    void shutdown().finally(() => {
+      quitReady = true;
+      app.quit();
+    });
   });
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     config = readConfig();
     try {
       pruneCache(cacheDir(), 7);
@@ -423,9 +935,12 @@ if (!app.requestSingleInstanceLock()) {
       /* cache inacessível: ignora */
     }
     registerHandlers();
-    createWindow();
+    await createWindow();
+    ensureProbe();
+    scheduleUpdates();
+    void applyArgs(parseArgs(process.argv));
     app.on('activate', () => {
-      if (!win) createWindow();
+      if (!win) void createWindow();
     });
   });
 }

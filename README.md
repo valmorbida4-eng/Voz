@@ -1,35 +1,39 @@
 # Voz
 
-Aplicativo desktop de texto para fala: gera arquivos WAV com o
-[HiggsTTS.cpp](https://github.com/valmorbida4-eng/HiggsTTS.cpp) (`higgs_cli`) e
-controla o [llama-desktop-launcher](https://github.com/valmorbida4-eng/llama-desktop-launcher)
-pela API de controle local, liberando a GPU antes de gerar. A janela usa
-**Electron 45**, HTML, CSS e TypeScript puro. O pacote não declara
+Aplicativo desktop de texto para fala com vários motores:
+
+- **Higgs** ([HiggsTTS.cpp](https://github.com/valmorbida4-eng/HiggsTTS.cpp),
+  `higgs_cli`) — rápido na GPU;
+- **Chatterbox**, **Qwen3-TTS 0.6B Base** e **Kokoro**, que rodam em Python na
+  CPU por um worker local (`python/voz_worker.py`).
+
+Usa **Electron 45**, HTML, CSS e TypeScript puro; o pacote não declara
 dependências npm de produção.
 
 ## Requisitos
 
-- **Launcher com a API de controle ligada (card 08).** Sem a API ligada, a
-  Voz não para nem inicia o servidor e a geração não começa. O token é lido
-  da variável `DEPTRIAGEM_LAUNCHER_TOKEN`, do arquivo
-  `control-api-token.txt` do launcher ou colado nas Configurações.
-- **HiggsTTS.cpp compilado** (`higgs_cli`), modelo `.gguf` e tokenizador
-  `.json`, além de um WAV de voz de referência.
-- **Windows:** os caminhos padrão apontam para
+- **Higgs:** HiggsTTS.cpp compilado (`higgs_cli`), modelo `.gguf`,
+  tokenizador `.json` e um WAV de voz de referência.
+- **Motores locais (Chatterbox/Qwen/Kokoro):** um Python com os pacotes
+  instalados. A Voz sonda os pacotes (`importlib`) e desabilita o motor que
+  não existir, mostrando a razão. No Windows o Python padrão é
+  `C:\tts-teste\venv\Scripts\python.exe`; no Linux o campo começa vazio.
+  Para o Kokoro: `pip install --only-binary spacy,thinc kokoro espeakng-loader`
+  (o `espeakng-loader` traz o espeak-ng usado no português; confira depois se
+  o pip não trocou a versão do numpy dos outros motores).
+- **Windows:** os caminhos padrão do Higgs apontam para
   `C:\higgs\HiggsTTS.cpp\build-vk\bin\higgs_cli.exe`,
   `C:\models\HiggsTTS3\higgs-v3-tts-q8_0.gguf`,
   `C:\models\HiggsTTS3\higgs_tts_v3_tokenizer.json` e as vozes em
   `C:\higgs\vozes`. Tudo pode ser ajustado nas Configurações.
 - **Linux:** compile o HiggsTTS.cpp e aponte o `higgs_cli`, o modelo e o
-  tokenizador nas Configurações (os campos começam vazios). O launcher
-  padrão é o AppImage escolhido por você e o token fica em
-  `~/.config/llama-desktop-launcher/control-api-token.txt`.
+  tokenizador nas Configurações (os campos começam vazios).
 
 ## Instalar e usar
 
 | Sistema | Pacote | Arquitetura |
 | --- | --- | --- |
-| Windows | `Voz-Setup-0.1.0-win-x64.exe` | x64 |
+| Windows | `Voz-Setup-0.2.0-win-x64.exe` | x64 |
 | Linux | AppImage, DEB ou RPM | x64 e ARM64 |
 
 No Windows, abra o instalador e use o menu Iniciar ou o atalho. No Linux,
@@ -39,25 +43,68 @@ distribuídos sem assinatura digital.
 
 Na tela:
 
-- **Servidor do launcher:** estado atual, seletor de modelo e botões
-  Iniciar/Parar. Se o launcher estiver fechado, a Voz o abre e espera a
-  API responder (até 60 s).
 - **Texto:** cole o roteiro (até 10.000 caracteres) ou use
   **Abrir textos…** para montar uma fila de `.txt`; cada arquivo gera um
   WAV com o mesmo nome na pasta de saída.
-- **Opções de geração:** voz de referência (padrão, alternativa ou outro
-  WAV), pasta de saída e **Depois de gerar** (deixar parado, religar o
-  mesmo modelo ou carregar outro). A escolha é lembrada entre usos.
-- **Gerar/Cancelar:** progresso "arquivo N de M · trecho K de T · m:ss",
-  tempo e RTF. Trechos prontos ficam em cache e a geração continua de
-  onde parou; cancelar não perde os trechos concluídos.
+- **Motores:** caixas de marcar para Chatterbox, Higgs, Qwen3-TTS 0.6B Base
+  e Kokoro. Motores indisponíveis ficam desabilitados com a razão. Vários
+  marcados geram **em sequência** — motor por motor, arquivo por arquivo,
+  trecho por trecho, nunca dois ao mesmo tempo; a parte de um motor Python é
+  descarregada antes do próximo. Com mais de um motor a saída é
+  `<nome>-<motor>.wav`; com um, `<nome>.wav`.
+- **Voz de referência:** conforme o motor — padrão, alternativa, extras
+  `extras/ref-cv-*.wav` (transcrição no `.txt` de mesmo nome), "Voz própria
+  do modelo" (Chatterbox) ou outro WAV. O Qwen usa o `.txt` como `ref_text`.
+- **Memória:** a seção Voz traz a linha "Memória: RAM livre X de Y GB; VRAM
+  livre X de Y GB". Ao marcar um motor (e ao abrir), a Voz compara a memória
+  livre com a necessidade estimada dos motores marcados (Chatterbox e
+  Qwen3-TTS ~4 GB de RAM; Kokoro ~1 GB; Higgs ~3,5 GB de VRAM + 1 GB de RAM).
+  Quando não há o suficiente, aparece uma faixa de atenção clara (ex.: "A GPU
+  tem 0,6 GB livres e o Higgs precisa de cerca de 3,5 GB. Feche o que usa a
+  GPU ou desmarque o Higgs."). É **só aviso**: gerar continua liberado.
+- **Gerar/Cancelar:** progresso "motor M de N · arquivo F de G · trecho K de
+  T · m:ss", tempo e RTF. Trechos prontos ficam em cache (separado por motor)
+  e a geração continua de onde parou; cancelar não perde os trechos
+  concluídos. A estimativa usa o RTF típico de cada motor, somado na
+  sequência.
 - **Resultado:** player embutido e **Salvar WAV…**.
-- **Configurações** (recolhível): caminhos do Higgs, do launcher, API e
-  token.
+- **Configurações** (recolhível): caminhos do Higgs e do Python, pasta de
+  saída e a verificação de atualizações.
 
-O servidor do launcher é sempre parado pela API antes de gerar; a Voz
-nunca mata processos além do `higgs_cli` desta geração e nunca passa
-`--temperature`.
+A Voz **não controla o launcher**: a geração só gera. Nenhum serviço do
+launcher é consultado, iniciado ou parado pela Voz; quem escolhe o que fica
+rodando é o próprio launcher. A Voz nunca mata processos além do
+`higgs_cli`/worker Python desta geração e nunca passa `--temperature`.
+
+## Linha de comando
+
+A Voz aceita argumentos ao abrir e ao abrir uma segunda instância (que traz a
+janela para frente e marca a seleção). Ao ser aberta pelo launcher, mostra na
+tela o aviso **"Aberto pelo launcher: …"** com os motores e o modelo
+recebidos:
+
+- `--engine=<ids>`: marca os motores separados por vírgula
+  (`chatterbox`, `higgs`, `qwen`, `kokoro`). Id desconhecido ou indisponível
+  mostra um aviso e **não altera** a seleção.
+- `--model=<caminho absoluto .gguf>`: usa esse modelo no Higgs **só nesta
+  sessão** (nunca é gravado na configuração). O arquivo precisa existir e ter
+  extensão `.gguf`; vale apenas para o Higgs.
+
+Exemplo:
+
+```powershell
+Voz.exe --engine=chatterbox --model=C:\models\HiggsTTS3\higgs-v3-tts-q8_0.gguf
+```
+
+## Atualizações
+
+A Voz verifica as releases do GitHub do repositório `valmorbida4-eng/Voz` ao
+abrir e uma vez por dia (opção nas Configurações). No Windows, se houver uma
+versão nova com o instalador `Voz-Setup-<versão>-win-x64.exe` e o `.sha256`
+correspondente, aparece "Nova versão disponível" e o botão "Baixar e
+instalar"; o instalador é baixado, conferido pelo SHA-256 e executado por um
+auxiliar que espera a Voz fechar. No Linux a Voz só avisa e abre a página da
+release.
 
 ## Desenvolvimento
 
@@ -75,17 +122,44 @@ npm run dist:win
 
 Execute `npm run dist:win` ou `npm run dist:linux` no sistema
 correspondente; cada pacote sai em `dist/` com seu `.sha256`. No Linux, a
-criação de RPM exige `rpm`. O workflow **Build installers**
-(`.github/workflows/build.yml`) roda testes e empacotamento em runners
-Windows e Linux (x64 e ARM64); o smoke da interface (`npm run smoke:ui`)
-roda só no Windows no CI. Para o canal estável, anexe cada
-pacote e seu SHA-256 à release da tag `vX.Y.Z`. A remoção do aplicativo
+criação de RPM exige `rpm`. O workflow **CI/CD**
+(`.github/workflows/ci-cd.yml`) valida a `developer` (npm ci, testes e smoke da
+interface no Windows) e, no push da `main` ou de uma tag `vX.Y.Z`, gera os
+pacotes em runners Windows e Linux (x64 e ARM64) e publica a release com os
+instaladores e seus `.sha256`. A remoção do aplicativo
 preserva o perfil.
 
 A janela carrega apenas recursos locais, com CSP restritiva. O processo
 de renderização fica isolado e pede operações específicas ao processo
-principal. Consulte [Segurança e privacidade](SECURITY.md) e o desenho em
-[docs/2026-12-05-voz-design.md](docs/2026-12-05-voz-design.md).
+principal. Consulte [Segurança e privacidade](SECURITY.md) e os desenhos em
+[docs/2026-12-05-voz-design.md](docs/2026-12-05-voz-design.md) e
+[docs/2026-12-06-motores-design.md](docs/2026-12-06-motores-design.md).
+
+## Desvios do padrão
+
+Decisões registradas em 2026-12-06 (o quê, por quê e quando), conforme a Planta
+do Padrão (`Modelos_Apps_Pessoal`). O que é dispensado aqui é o que não se aplica
+a um aplicativo de desktop local; o restante do padrão continua valendo.
+
+- **Stack Electron/TypeScript em vez de .NET/Vue** (`A01`–`A11`, `B01`–`B09`,
+  `C01`–`C03`, `D01`–`D03`): a Voz é um aplicativo **desktop** que roda na
+  máquina do usuário e chama os motores de fala (Higgs e o worker Python) na
+  própria máquina — não é um site com back-end, banco de dados e laboratório
+  de dados. Do front, o que se aplica (identidade visual e temas — Setor E)
+  segue o padrão.
+- **Sem Docker/GHCR/compose/runner self-hosted** (`G07`, `G08`, `G09`, `G10`,
+  `G11`): a distribuição é por **instalador** (NSIS no Windows; AppImage/DEB/RPM
+  no Linux), publicado nas releases do GitHub — não há imagem de container,
+  `docker-compose.yml` nem servidor de deploy.
+- **Sem Admin fixo nem usuários locais** (`F01`, `F02`, `F04`, `F07`): app local
+  de **um usuário**, sem login, cadastro de usuários ou `.env` de servidor. Não
+  há segredo no repositório: a Voz não guarda nem usa token de API.
+- **Repositório PÚBLICO** por decisão explícita do usuário em 2026-12-06
+  (a Planta nasce com repositório privado): distribuição aberta e atualização
+  automática pelas releases do GitHub. Não há segredos no repositório e o Voz
+  funciona inteiramente na máquina local.
+- **`H02` — graphify:** o `graphify-out/` será gerado pelo mantenedor com
+  `/graphify`; ainda não está versionado.
 
 ## Licença
 

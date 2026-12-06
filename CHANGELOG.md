@@ -1,6 +1,59 @@
 # Histórico de versões
 
-## 0.1.0
+Todas as mudanças relevantes são documentadas aqui.
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
+
+## [0.2.0] - 2026-12-06
+
+- **Seletor de tema** no padrão da planta: botão de ícone redondo no canto direito
+  da barra superior abre o menu **Tema** com **Claro**, **Escuro** e **Automático
+  (sistema)**; o item em uso fica destacado, a escolha aplica na hora e fecha o
+  menu, e fica salva no `localStorage` na chave `tema` (padrão `sistema`),
+  acompanhando o `prefers-color-scheme` em tempo real. Substitui a antiga
+  alternância liga/desliga; as cores seguem apenas em variáveis CSS.
+- **Logo própria** (`src/assets/logo.svg`, onda sonora nas cores do tema) na barra
+  superior; dela saem o ícone do aplicativo (`build/icon.png` de 512px e
+  `build/icon.ico`), usado no electron-builder e como ícone da janela.
+- **Conformidade com o padrão Modelos_Apps_Pessoal:** `.ai-memory.toml`,
+  `CLAUDE.md`/`AGENTS.md`, `verificar.ps1` com `-Producao`, skills de auditoria em
+  `.claude/skills` (com `ORIGEM.md`), trava de branch `.githooks/pre-push` e o
+  workflow **CI/CD** (valida a `developer` com npm ci, testes e smoke no Windows;
+  publica a release da `main`/tag `vX.Y.Z` com os pacotes e seus `.sha256`). O que
+  fica fora do padrão está registrado em "Desvios do padrão" no `README.md`.
+- **Vários motores de fala:** caixas de marcar para Chatterbox, Higgs,
+  Qwen3-TTS 0.6B Base e Kokoro (indisponíveis desabilitados com a razão vinda
+  do probe do Python). Vários marcados geram em sequência — motor por motor,
+  arquivo por arquivo, trecho por trecho, nunca dois ao mesmo tempo — com
+  progresso "motor M de N · arquivo F de G · trecho K de T · m:ss". Com mais de
+  um motor a saída é `<nome>-<motor>.wav`; com um, `<nome>.wav`. Ao terminar a
+  parte de um motor Python, o worker é descarregado antes do próximo.
+- **Vozes por motor:** padrão, alternativa e extras `extras/ref-cv-*.wav`
+  (transcrição no `.txt` de mesmo nome); Chatterbox também oferece "Voz própria
+  do modelo" e o Qwen usa o `.txt` como `ref_text`. Estimativa usa o RTF típico
+  de cada motor, somado na sequência.
+- **Sem controle do launcher:** a Voz não integra mais a API de controle do
+  launcher. Saem o painel/selo "Launcher" do topo, o cliente da API, o token, o
+  endereço e o executável do launcher e o diálogo de fechar o launcher ao sair.
+  A geração só gera. Os argumentos de linha de comando `--engine`/`--model`
+  continuam (o launcher abre a Voz assim), com o aviso **"Aberto pelo
+  launcher: …"** na tela. Config antiga com campos do launcher (`launcherExe`,
+  `apiUrl`, `token`, `tokenFile`) carrega sem erro, ignorando os campos extras.
+- **Aviso de memória:** a seção Voz mostra a linha "Memória: RAM livre X de Y
+  GB; VRAM livre X de Y GB" e, quando a memória livre não basta para os motores
+  marcados, uma faixa de atenção clara (ex.: "A GPU tem 0,6 GB livres e o Higgs
+  precisa de cerca de 3,5 GB. Feche o que usa a GPU ou desmarque o Higgs."). É
+  só aviso: gerar continua liberado. A leitura de RAM/VRAM é falha-segura
+  (sem dado → desconhecido) e atualiza ao abrir, ao marcar motor e a cada 10 s
+  com a janela visível e ociosa.
+- **Atualização automática** pelas releases do GitHub (repositório
+  `valmorbida4-eng/Voz`): instalador `Voz-Setup-<versão>-win-x64.exe` conferido
+  pelo `.sha256` da release; no Linux só avisa e abre a página. Verifica ao
+  abrir e uma vez por dia (opcional), com "Nova versão disponível" e "Baixar e
+  instalar".
+- **Higgs** deixa de ser o único motor: a estimativa, o cache por trecho e o
+  cancelamento passam a valer para todos.
+
+## [0.1.0] - 2026-12-05
 
 - Primeira versão do Voz.
 - Geração de WAV com o `higgs_cli` a partir de texto colado ou fila de arquivos `.txt`, com voz padrão, alternativa ou outro WAV.

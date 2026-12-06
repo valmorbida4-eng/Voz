@@ -27,6 +27,11 @@ function copyStatic() {
       fs.copyFileSync(src, path.join(buildDir, file));
     }
   }
+  // A logo (src/assets/logo.svg) aparece na barra superior via <img>.
+  const assetsSrc = path.join(root, 'src', 'assets');
+  if (fs.existsSync(assetsSrc)) {
+    fs.cpSync(assetsSrc, path.join(buildDir, 'assets'), { recursive: true });
+  }
 }
 
 runTsc('tsconfig.json');

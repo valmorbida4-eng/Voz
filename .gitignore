@@ -15,7 +15,9 @@
 *-api-key.txt
 node_modules/
 dist/
-build/
+build/*
+!build/icon.png
+!build/icon.ico
 *.log
 *.gguf
 *.zip

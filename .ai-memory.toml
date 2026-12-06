@@ -1,0 +1,4 @@
+# Marcador do ai-memory: identifica o projeto para memória de longo prazo das sessões de IA.
+# Ajuste "project" para o nome do repositório.
+workspace = "pessoal"
+project = "valmorbida4-eng/Voz"

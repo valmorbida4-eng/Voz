@@ -1,13 +1,14 @@
 {
   "name": "voz-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Voz: app de texto para fala (Higgs TTS) ligado ao llama-desktop-launcher.",
+  "description": "Voz: app de texto para fala (vários motores) ligado ao llama-desktop-launcher.",
   "author": "valmorbida4-eng <279383975+valmorbida4-eng@users.noreply.github.com>",
   "license": "MIT",
   "main": "build/main.js",
   "scripts": {
     "build": "node scripts/build.js",
+    "icons": "node scripts/make-icon.cjs",
     "start": "npm run build && electron .",
     "test": "npm run build && node --test",
     "smoke:ui": "npm run build && electron scripts/smoke.cjs",
@@ -33,8 +34,18 @@
       "package.json",
       "LICENSE"
     ],
+    "extraResources": [
+      {
+        "from": "python",
+        "to": "python",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
     "win": {
       "target": "nsis",
+      "icon": "build/icon.ico",
       "signAndEditExecutable": false
     },
     "nsis": {
@@ -52,6 +63,7 @@
       "category": "Audio",
       "maintainer": "valmorbida4-eng <279383975+valmorbida4-eng@users.noreply.github.com>",
       "executableName": "voz",
+      "icon": "build/icon.png",
       "target": [
         "AppImage",
         "deb",

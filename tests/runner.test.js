@@ -8,9 +8,18 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const { MAX_CHARS, readWav } = require('../build/tts');
-const { Runner, pruneCache, killChild, writeWavNoFollow } = require('../build/runner');
+const {
+  Runner,
+  HiggsSynth,
+  PySynth,
+  pruneCache,
+  killChild,
+  writeWavNoFollow,
+} = require('../build/runner');
+const { PyWorker } = require('../build/py_worker');
 
-const fixture = path.join(__dirname, 'fixtures', 'fake-higgs.js');
+const higgsFixture = path.join(__dirname, 'fixtures', 'fake-higgs.js');
+const workerFixture = path.join(__dirname, 'fixtures', 'fake-worker.js');
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voz-runner-'));
@@ -18,25 +27,51 @@ function tempDir(t) {
   return dir;
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function makeFakeSpawn(env = {}, onSpawn) {
   return (exe, args, options) => {
     if (onSpawn) onSpawn();
-    return spawn(process.execPath, [fixture, ...args], {
+    return spawn(process.execPath, [higgsFixture, ...args], {
       ...options,
       env: { ...process.env, ...env },
     });
   };
 }
 
-function makeRunner(dir, options = {}) {
-  const cacheDir = path.join(dir, 'cache');
-  return new Runner({
+function makeHiggsSynth(env = {}, onSpawn) {
+  return new HiggsSynth({
     exe: 'higgs_cli_fake',
     model: 'modelo-teste',
     tokenizer: 'tokenizer-teste',
-    cacheDir,
-    spawn: makeFakeSpawn(options.env, options.onSpawn),
+    spawn: makeFakeSpawn(env, onSpawn),
   });
+}
+
+function makeRunner(dir, options = {}) {
+  const synth = options.synth || makeHiggsSynth(options.env, options.onSpawn);
+  return new Runner({
+    synth,
+    model: options.model || 'modelo-teste',
+    engine: options.engine || 'higgs',
+    cacheDir: options.cacheDir || path.join(dir, 'cache'),
+    ignoreCache: options.ignoreCache,
+  });
+}
+
+function makeWorker(t, env = {}) {
+  const worker = new PyWorker({
+    python: 'python-fake',
+    script: 'voz_worker.py',
+    spawn: (exe, args, options) => spawn(process.execPath, [workerFixture, ...args], {
+      ...options,
+      env: { ...process.env, ...env },
+    }),
+  });
+  t.after(() => worker.kill());
+  return worker;
 }
 
 function job(dir, name, text) {
@@ -104,6 +139,75 @@ test('segunda execução dos mesmos jobs usa o cache e não chama o filho', asyn
   assert.strictEqual(second[0].ok, true);
   assert.strictEqual(spawns, afterFirstRun, 'cache deve evitar novos processos');
   assert.ok(fs.existsSync(jobs[0].out));
+});
+
+test('cache separa a transcrição de referência (Qwen)', async (t) => {
+  const dir = tempDir(t);
+  let spawns = 0;
+  const runner = makeRunner(dir, { engine: 'qwen', onSpawn: () => { spawns++; } });
+  const withText = (refText) => ({ ...job(dir, 'voz', 'Texto com transcrição.'), refText });
+
+  await runner.run([withText('Fala A.')], () => {});
+  const after = spawns;
+  await runner.run([withText('Fala B.')], () => {});
+  assert.strictEqual(spawns, after + 1, 'transcrição diferente deve gerar de novo');
+
+  await runner.run([withText('Fala A.')], () => {});
+  assert.strictEqual(spawns, after + 1, 'a mesma transcrição reusa o cache');
+});
+
+test('cache separa motores: o mesmo trecho em motores diferentes não colide', async (t) => {
+  const dir = tempDir(t);
+  let spawns = 0;
+  const synth = makeHiggsSynth({}, () => { spawns++; });
+  const cacheDir = path.join(dir, 'cache');
+  const runnerHiggs = new Runner({ synth, model: 'modelo-teste', engine: 'higgs', cacheDir });
+  const runnerQwen = new Runner({ synth, model: 'modelo-teste', engine: 'qwen', cacheDir });
+  const jobs = [job(dir, 'mesmo', 'Mesmo texto e mesma voz.')];
+
+  await runnerHiggs.run(jobs, () => {});
+  const afterHiggs = spawns;
+  await runnerQwen.run(jobs, () => {});
+  assert.strictEqual(spawns, afterHiggs + 1, 'o motor diferente deve gerar de novo');
+
+  await runnerHiggs.run(jobs, () => {});
+  await runnerQwen.run(jobs, () => {});
+  assert.strictEqual(spawns, afterHiggs + 1, 'cada motor usa o próprio cache');
+
+  const files = fs.readdirSync(cacheDir).filter((name) => name.endsWith('.wav'));
+  assert.strictEqual(files.length, 2, 'um arquivo de cache por motor');
+});
+
+test('PySynth com worker (fake-worker) gera WAV pelo Runner', async (t) => {
+  const dir = tempDir(t);
+  const worker = makeWorker(t);
+  const runner = makeRunner(dir, { synth: new PySynth(worker, 'chatterbox'), engine: 'chatterbox' });
+  const progress = [];
+  const jobs = [job(dir, 'py', 'Olá, gerado pelo worker Python.')];
+
+  const results = await runner.run(jobs, (p) => progress.push(p));
+
+  assert.strictEqual(results[0].ok, true);
+  assert.ok(fs.existsSync(jobs[0].out));
+  assert.ok(progress.length > 0);
+  assert.ok(progress[0].rtf === null || typeof progress[0].rtf === 'number');
+});
+
+test('erro do worker falha o job e a fila segue para o próximo', async (t) => {
+  const dir = tempDir(t);
+  const worker = makeWorker(t, { FAKE_WORKER_FAIL_FIRST_SAY: '1' });
+  const runner = makeRunner(dir, { synth: new PySynth(worker, 'chatterbox'), engine: 'chatterbox' });
+  const jobs = [
+    job(dir, 'primeiro', 'Primeiro trecho.'),
+    job(dir, 'segundo', 'Segundo trecho.'),
+  ];
+
+  const results = await runner.run(jobs, () => {});
+
+  assert.strictEqual(results[0].ok, false);
+  assert.match(results[0].error, /primeira geração|Falha simulada/i);
+  assert.strictEqual(results[1].ok, true, 'a fila não pode parar por causa do erro');
+  assert.ok(fs.existsSync(jobs[1].out));
 });
 
 test('texto vazio ou acima de MAX_CHARS falha sem interromper o próximo job', async (t) => {
@@ -205,6 +309,56 @@ test('progresso traz rtf null para trechos vindos do cache (não contam na médi
   assert.ok(second.every((p) => p.rtf === null), 'trechos do cache não reportam RTF');
 });
 
+test('resultado conta os trechos reaproveitados: tudo do cache e parcial', async (t) => {
+  const dir = tempDir(t);
+  let spawns = 0;
+  const runner = makeRunner(dir, { onSpawn: () => { spawns++; } });
+  // Dois parágrafos = dois trechos; o primeiro sozinho reaproveita o mesmo trecho.
+  const primeiro = job(dir, 'primeiro-trecho', 'Primeiro parágrafo.');
+  const inteiro = job(dir, 'dois-trechos', 'Primeiro parágrafo.\n\nSegundo parágrafo.');
+
+  // Popula o cache apenas do primeiro trecho.
+  const first = await runner.run([primeiro], () => {});
+  assert.strictEqual(first[0].ok, true);
+  assert.strictEqual(first[0].totalChunks, 1);
+  assert.strictEqual(first[0].cachedChunks, 0, 'a primeira geração não reaproveita');
+  const afterFirst = spawns;
+
+  // Parcial: um trecho do cache, outro gerado agora.
+  const partial = await runner.run([inteiro], () => {});
+  assert.strictEqual(partial[0].ok, true);
+  assert.strictEqual(partial[0].totalChunks, 2);
+  assert.strictEqual(partial[0].cachedChunks, 1);
+  assert.strictEqual(spawns, afterFirst + 1, 'só o trecho novo deve gerar processo');
+
+  // Tudo do cache: nada novo é gerado.
+  const allCached = await runner.run([inteiro], () => {});
+  assert.strictEqual(allCached[0].ok, true);
+  assert.strictEqual(allCached[0].totalChunks, 2);
+  assert.strictEqual(allCached[0].cachedChunks, 2);
+  assert.strictEqual(spawns, afterFirst + 1, 'o cache evita novos processos');
+});
+
+test('ignoreCache regenera e sobrescreve o cache, sem reaproveitar', async (t) => {
+  const dir = tempDir(t);
+  let spawns = 0;
+  const jobs = [job(dir, 'sem-cache', 'Texto que ignora o cache.')];
+
+  const first = await makeRunner(dir, { onSpawn: () => { spawns++; } }).run(jobs, () => {});
+  assert.strictEqual(first[0].ok, true);
+  assert.strictEqual(first[0].cachedChunks, 0);
+  assert.strictEqual(first[0].totalChunks, 1);
+  const afterFirst = spawns;
+  assert.ok(afterFirst > 0);
+
+  const again = makeRunner(dir, { ignoreCache: true, onSpawn: () => { spawns++; } });
+  const result = await again.run(jobs, () => {});
+  assert.strictEqual(result[0].ok, true);
+  assert.strictEqual(result[0].cachedChunks, 0, 'não pode reaproveitar do cache');
+  assert.strictEqual(result[0].totalChunks, 1);
+  assert.strictEqual(spawns, afterFirst + 1, 'deve regenerar mesmo com cache disponível');
+});
+
 // --- gravação do WAV final -------------------------------------------------
 
 test('writeWavNoFollow grava o arquivo e não deixa temporário para trás', async (t) => {
@@ -260,4 +414,69 @@ test('killChild fora do Windows manda SIGTERM ao próprio filho', () => {
   };
   killChild(child, 'linux', spawnFn);
   assert.deepStrictEqual(signals, ['SIGTERM']);
+});
+
+test('killChild devolve Promise que resolve quando o processo sai', async () => {
+  const { EventEmitter } = require('node:events');
+  const child = new EventEmitter();
+  child.pid = 5555;
+  child.killed = false;
+  child.exitCode = null;
+  child.kill = () => true;
+  const spawnFn = () => {
+    const killer = new EventEmitter();
+    killer.unref = () => {};
+    setImmediate(() => child.emit('exit', 0, 'SIGTERM'));
+    return killer;
+  };
+  const promise = killChild(child, 'win32', spawnFn);
+  assert.ok(promise instanceof Promise, 'deve ser aguardável');
+  await promise;
+});
+
+test('killChild respeita o limite de tempo quando o processo não sai', async () => {
+  const { EventEmitter } = require('node:events');
+  const child = new EventEmitter();
+  child.pid = 6666;
+  child.killed = false;
+  child.exitCode = null;
+  child.kill = () => true;
+  const spawnFn = () => ({ on() {}, unref() {} });
+  const started = Date.now();
+  await killChild(child, 'win32', spawnFn, 40);
+  assert.ok(Date.now() - started >= 35, 'não pode travar esperando para sempre');
+});
+
+// --- cancel aguardável -----------------------------------------------------
+
+test('Runner.cancel aguarda o encerramento do motor antes de resolver', async (t) => {
+  const dir = tempDir(t);
+  let releaseSay;
+  const sayGate = new Promise((resolve) => { releaseSay = resolve; });
+  let releaseCancel;
+  const cancelGate = new Promise((resolve) => { releaseCancel = resolve; });
+  let cancelled = false;
+  const synth = {
+    async say() { await sayGate; return { rtf: null }; },
+    cancel() { cancelled = true; releaseSay(); return cancelGate; },
+  };
+  const runner = new Runner({
+    synth,
+    model: 'modelo-teste',
+    engine: 'higgs',
+    cacheDir: path.join(dir, 'cache'),
+  });
+  const running = runner.run([job(dir, 'aguarda', 'Texto.')], () => {});
+  await sleep(20);
+
+  let settled = false;
+  const cancelling = runner.cancel().then(() => { settled = true; });
+  await sleep(20);
+  assert.strictEqual(settled, false, 'não pode resolver antes do motor encerrar');
+
+  releaseCancel();
+  await cancelling;
+  assert.strictEqual(settled, true);
+  assert.strictEqual(cancelled, true);
+  await running;
 });

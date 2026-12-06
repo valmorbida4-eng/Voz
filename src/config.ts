@@ -1,6 +1,6 @@
 import * as path from 'path';
 import { type DefaultPaths } from './tts';
-import { validateApiUrl, type AfterChoice } from './launcher';
+import { defaultPython, isEngineId, type EngineId } from './engines';
 
 export type VoiceKind = 'padrao' | 'alternativa' | 'outro';
 
@@ -9,17 +9,17 @@ export interface Config {
   exe: string;
   model: string;
   tokenizer: string;
-  launcherExe: string;
-  apiUrl: string;
-  token: string;
-  tokenFile: string;
   outDir: string;
-  voice: VoiceKind;
+  /** Python do worker dos motores locais (Chatterbox/Qwen/Kokoro). */
+  python: string;
+  /** Voz escolhida: id de `listVoices`, `outro` ou `own` (voz própria). */
+  voice: string;
   voiceOutro: string;
-  after: AfterChoice;
+  /** Motores marcados; vazio = padrão conforme o probe. */
+  engines: EngineId[];
+  /** Verifica atualizações ao abrir e uma vez por dia. */
+  updateCheck: boolean;
 }
-
-export const DEFAULT_API = 'http://127.0.0.1:8787';
 
 /**
  * Campos de caminho: só o processo principal os define, a partir de diálogos
@@ -29,29 +29,35 @@ export const PATH_FIELDS = [
   'exe',
   'model',
   'tokenizer',
-  'launcherExe',
-  'tokenFile',
   'outDir',
   'voiceOutro',
+  'python',
 ] as const;
 
 export type PathField = (typeof PATH_FIELDS)[number];
 
 const PATH_FIELD_SET = new Set<string>(PATH_FIELDS);
-const VOICES = new Set<VoiceKind>(['padrao', 'alternativa', 'outro']);
+const VOICE_ID = /^[a-z0-9][a-z0-9:_-]{0,119}$/i;
 
 export function trimmed(value: unknown): string | undefined {
   return typeof value === 'string' ? value.trim() : undefined;
 }
 
-/** Valida a escolha de fim vinda da interface. */
-export function readAfter(raw: unknown): AfterChoice | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const input = raw as Record<string, unknown>;
-  const mode = trimmed(input.mode);
-  if (mode !== 'stop' && mode !== 'same' && mode !== 'other') return undefined;
-  const model = trimmed(input.model);
-  return mode === 'other' && model ? { mode, model } : { mode };
+/** Voz aceitável: um id curto e seguro (nunca um caminho). */
+export function readVoice(raw: unknown): string | undefined {
+  const value = trimmed(raw);
+  if (!value || !VOICE_ID.test(value)) return undefined;
+  return value;
+}
+
+/** Lista de motores aceitável: só ids conhecidos, sem repetição. */
+export function readEngines(raw: unknown): EngineId[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: EngineId[] = [];
+  for (const item of raw) {
+    if (isEngineId(item) && !out.includes(item)) out.push(item);
+  }
+  return out;
 }
 
 /** `true` se o caminho é a raiz de um volume (ex.: `C:\` ou `/`). */
@@ -76,26 +82,29 @@ export function isPathField(target: string): target is PathField {
 }
 
 /** Configuração padrão a partir dos caminhos do sistema. */
-export function defaultConfig(defaults: DefaultPaths, documentsDir: string): Config {
+export function defaultConfig(
+  defaults: DefaultPaths,
+  documentsDir: string,
+  platform: string = process.platform,
+): Config {
   return {
     exe: defaults.exe,
     model: defaults.model,
     tokenizer: defaults.tokenizer,
-    launcherExe: defaults.launcherExe,
-    apiUrl: DEFAULT_API,
-    token: '',
-    tokenFile: defaults.tokenFile,
     outDir: path.join(documentsDir, 'Voz'),
+    python: defaultPython(platform),
     voice: 'padrao',
     voiceOutro: '',
-    after: { mode: 'stop' },
+    engines: [],
+    updateCheck: true,
   };
 }
 
 /**
  * Lê a configuração gravada no disco: valida cada caminho (absoluto; a pasta
- * de saída não pode ser raiz de volume) e o endereço da API (loopback). Valor
- * inválido volta ao padrão, em vez de ser aceito.
+ * de saída não pode ser raiz de volume). Valor inválido volta ao padrão, em vez
+ * de ser aceito. Campos de versões antigas (ex.: `launcherExe`, `apiUrl`,
+ * `token`, `tokenFile`) são simplesmente ignorados.
  */
 export function loadConfig(base: Config, raw: unknown): Config {
   if (!raw || typeof raw !== 'object') return base;
@@ -112,49 +121,34 @@ export function loadConfig(base: Config, raw: unknown): Config {
     }
   }
 
-  const token = trimmed(input.token);
-  if (token !== undefined) cfg.token = token;
+  const voice = readVoice(input.voice);
+  if (voice) cfg.voice = voice;
 
-  const voice = trimmed(input.voice);
-  if (voice && VOICES.has(voice as VoiceKind)) cfg.voice = voice as VoiceKind;
+  const engines = readEngines(input.engines);
+  if (engines) cfg.engines = engines;
 
-  const after = readAfter(input.after);
-  if (after) cfg.after = after;
+  if (typeof input.updateCheck === 'boolean') cfg.updateCheck = input.updateCheck;
 
-  const api = trimmed(input.apiUrl);
-  if (api === undefined) {
-    cfg.apiUrl = DEFAULT_API;
-  } else {
-    try {
-      cfg.apiUrl = validateApiUrl(api);
-    } catch {
-      cfg.apiUrl = DEFAULT_API;
-    }
-  }
   return cfg;
 }
 
 /**
- * Aplica apenas os campos comuns vindos do renderizador (`save-config`):
- * voz escolhida, modo/modelo de fim, `apiUrl` validada e token colado. Campos
- * de caminho são ignorados de propósito — só o processo principal os define.
- * `apiUrl` inválida lança `Error`.
+ * Aplica apenas os campos comuns vindos do renderizador (`save-config`): voz
+ * escolhida, motores e a opção de atualização. Campos de caminho são ignorados
+ * de propósito — só o processo principal os define.
  */
 export function applyCommon(base: Config, raw: unknown): Config {
   if (!raw || typeof raw !== 'object') return base;
   const input = raw as Record<string, unknown>;
   const cfg: Config = { ...base };
 
-  const api = trimmed(input.apiUrl);
-  if (api !== undefined) cfg.apiUrl = validateApiUrl(api);
+  const voice = readVoice(input.voice);
+  if (voice) cfg.voice = voice;
 
-  if (typeof input.token === 'string') cfg.token = input.token.trim();
+  const engines = readEngines(input.engines);
+  if (engines) cfg.engines = engines;
 
-  const voice = trimmed(input.voice);
-  if (voice && VOICES.has(voice as VoiceKind)) cfg.voice = voice as VoiceKind;
-
-  const after = readAfter(input.after);
-  if (after) cfg.after = after;
+  if (typeof input.updateCheck === 'boolean') cfg.updateCheck = input.updateCheck;
 
   return cfg;
 }

@@ -1,0 +1,116 @@
+name: CI/CD
+
+# Esteira do Voz no padrão Modelos_Apps_Pessoal (Setor G), adaptada a app desktop
+# distribuído por instalador — sem Docker/GHCR (ver "Desvios do padrão" no README):
+#  - pull_request (developer/main) e push direto na developer -> qualidade: npm ci,
+#    npm test e o smoke da interface no Windows. É aqui que o código é validado.
+#  - push em main (merge do PR) ou tag vX.Y.Z -> gera os instaladores (Windows e
+#    Linux) e publica a release com os pacotes e os seus arquivos .sha256.
+on:
+  push:
+    branches: [developer, main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+    paths-ignore: ['docs/**', '**/*.md']
+  pull_request:
+    branches: [developer, main]
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# PR: execução nova cancela a anterior. Push (empacotamento/release) nunca é cancelado.
+concurrency:
+  group: ci-cd-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  qualidade:
+    # PR para developer/main, push direto na developer (sem PR) e execução manual.
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' ||
+      github.ref_name == 'developer'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run smoke:ui
+
+  pacotes:
+    # Push em main (merge do PR) ou tag vX.Y.Z: gera os instaladores e os .sha256.
+    if: >-
+      github.event_name == 'push' && !cancelled() && !failure() &&
+      (github.ref_name == 'main' || startsWith(github.ref, 'refs/tags/v'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, artifact: windows-x64, command: dist:win }
+          - { runner: ubuntu-latest, artifact: linux-x64, command: dist:linux }
+          - { runner: ubuntu-24.04-arm, artifact: linux-arm64, command: dist:linux }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - if: runner.os == 'Windows'
+        run: npm run smoke:ui
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm
+      - if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          sudo apt-get install -y ruby ruby-dev build-essential
+          sudo gem install --no-document fpm -v 1.18.0
+          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+      - run: npm run ${{ matrix.command }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voz-${{ matrix.artifact }}
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.rpm
+            dist/*.sha256
+
+  release:
+    # Publica a release da tag vX.Y.Z (ou cria a tag a partir do VERSION no push da main)
+    # com os pacotes e os .sha256.
+    if: >-
+      github.event_name == 'push' && !cancelled() && !failure() &&
+      (github.ref_name == 'main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [pacotes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Tag SemVer (no push da main) e release com pacotes e .sha256
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSAO="${GITHUB_REF_NAME}"
+          else
+            VERSAO="v$(tr -d '[:space:]' < VERSION)"
+            git tag "$VERSAO" "$GITHUB_SHA"
+            git push origin "$VERSAO"
+          fi
+          echo "Publicando a release $VERSAO."
+          gh release create "$VERSAO" --title "$VERSAO" --generate-notes \
+            dist/*.exe dist/*.AppImage dist/*.deb dist/*.rpm dist/*.sha256

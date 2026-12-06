@@ -11,7 +11,13 @@ for (const name of ["appData", "userData", "documents"]) {
   fs.mkdirSync(target, {recursive: true});
   app.setPath(name, target);
 }
-delete process.env.DEPTRIAGEM_LAUNCHER_TOKEN;
+
+// `app.getAppPath()` aponta para a pasta do script (scripts/) quando o smoke é
+// chamado direto; o worker Python mora em python/voz_worker.py na raiz.
+app.getAppPath = () => path.join(__dirname, "..");
+
+// Valor em bytes usado nos avisos de memória simulados (GiB).
+const GIB = 1024 ** 3;
 
 const consoleErrors = [];
 app.on("web-contents-created", (_event, contents) => {
@@ -30,8 +36,10 @@ require("../build/main.js");
       window = BrowserWindow.getAllWindows()[0];
       if (window && !window.webContents.isLoading()) {
         try {
+          // Espera o estado carregar (o texto "Pronto" já existe no HTML): sem
+          // isto, o `state` ainda não chegou (a leitura de VRAM é assíncrona).
           if (await window.webContents.executeJavaScript(
-            "typeof window.voz === 'object' && document.querySelector('#status')?.textContent === 'Pronto.'")) break;
+            "typeof window.voz === 'object' && typeof state === 'object' && state !== null && document.querySelector('#voice-status')?.textContent === 'Pronto'")) break;
         } catch { /* navegação em andamento: tenta de novo */ }
       }
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -39,6 +47,8 @@ require("../build/main.js");
     assert.ok(window, "A janela não abriu.");
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
     const execute = script => window.webContents.executeJavaScript(script);
+    const send = payload => window.webContents.send("progress", payload);
+    const sendResources = payload => window.webContents.send("resources", payload);
     const waitFor = async (script, attempts = 120) => {
       for (let index = 0; index < attempts; index++) {
         if (await execute(script)) return;
@@ -52,17 +62,36 @@ require("../build/main.js");
     assert.equal(await execute("typeof window.voz"), "object");
     assert.equal(await execute("window.voz.invoke('canal-inexistente').then(() => false, () => true)"), true);
 
-    // Sem token e sem launcher no perfil isolado: a tela explica o card 08.
-    assert.equal(await execute("document.querySelector('#launcher-status').textContent"), "Launcher indisponível");
-    assert.ok(await execute("document.querySelector('#launcher-detail').textContent.includes('card 08')"));
-    assert.equal(await execute("document.querySelector('#server-start').disabled"), true);
+    // Barra do topo: selo da voz pronto; o painel do launcher não existe mais.
+    assert.equal(await execute("document.querySelector('#voice-status').textContent"), "Pronto");
+    assert.equal(await execute("document.querySelector('#voice-status').dataset.state"), "ready");
+    assert.equal(await execute("document.querySelector('#launcher-toggle') === null"), true);
+    assert.equal(await execute("document.querySelector('#launcher-panel') === null"), true);
+
+    // Seção 2: a linha de memória existe e é mostrada mesmo sem VRAM medida.
+    assert.ok(await execute("document.querySelector('#memory-line').textContent.startsWith('Memória:')"));
+
+    // Tela de configurações: abre por ⚙, mostra os campos e volta.
+    assert.equal(await execute("document.querySelector('#settings-overlay').hidden"), true);
+    await execute("document.querySelector('#open-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').hidden === false");
+    for (const id of ["cfg-exe", "cfg-model", "cfg-tokenizer", "cfg-python", "out-dir"]) {
+      assert.equal(await execute(`document.querySelector('#${id}') !== null`), true, `campo ${id}`);
+    }
+    assert.equal(await execute("document.querySelector('#update-check').checked"), true);
+    assert.equal(await execute("document.querySelector('#check-update') !== null && document.querySelector('#release-site') !== null"), true);
+    await execute("document.querySelector('#close-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').hidden === true");
 
     // Contador, estimativa e limite de 10.000 caracteres.
     await execute(`(() => { const text = document.querySelector('#text');
       text.value = 'Olá, isto é um teste.';
       text.dispatchEvent(new Event('input')); })()`);
     assert.ok(await execute("document.querySelector('#char-count').textContent.includes('10.000')"));
-    assert.ok(await execute("document.querySelector('#estimate').textContent.includes('de áudio')"));
+    const estimateText = await execute("document.querySelector('#estimate').textContent");
+    assert.ok(estimateText.startsWith('Cerca de '), "estimativa: " + estimateText);
+    assert.ok(estimateText.includes(' de áudio; leva de '), "estimativa: " + estimateText);
+    assert.equal(estimateText.includes('·'), false, "estimativa sem '·': " + estimateText);
     assert.equal(await execute("document.querySelector('#generate').disabled"), false);
     await execute(`(() => { const text = document.querySelector('#text');
       text.value = 'a'.repeat(10001);
@@ -73,50 +102,280 @@ require("../build/main.js");
       text.value = '';
       text.dispatchEvent(new Event('input')); })()`);
 
-    // Fila de .txt com BOM e CRLF, via diálogo substituído.
+    // Fila de .txt com BOM e CRLF, via diálogo substituído (etiquetas removíveis).
     const textFile = path.join(directory, "Roteiro_Teste.txt");
     fs.writeFileSync(textFile, "\uFEFFPrimeiro parágrafo.\r\n\r\nSegundo parágrafo.\r\n");
     dialog.showOpenDialog = async () => ({canceled: false, filePaths: [textFile]});
     await execute("document.querySelector('#open-texts').click()");
     await waitFor("document.querySelector('#queue').children.length === 1 && document.querySelector('#queue').textContent.includes('Roteiro_Teste.wav')");
-    assert.ok(await execute("document.querySelector('#status').textContent.includes('adicionado')"));
-    await execute("document.querySelector('#clear-queue').click()");
+    assert.equal(await execute("document.querySelectorAll('#queue .tag button').length"), 1);
+    assert.ok(await execute("document.querySelector('#notice').textContent.includes('adicionado')"));
+    await execute("document.querySelector('#queue .tag button').click()");
     assert.ok(await execute("document.querySelector('#queue').textContent.includes('Nenhum arquivo na fila.')"));
+
+    // Motores: as quatro caixas de marcar existem; ao menos uma disponível.
+    assert.equal(await execute("document.querySelectorAll('#engines input[data-engine]').length"), 4);
+    for (const id of ["chatterbox", "higgs", "qwen", "kokoro"]) {
+      assert.equal(await execute(`document.querySelector('#engines input[data-engine="${id}"]') !== null`), true);
+    }
+    assert.equal(await execute("[...document.querySelectorAll('#engines input[data-engine]')].some(i => !i.disabled)"), true);
+    // Desmarcar tudo bloqueia o Gerar; marcar o Higgs libera.
+    await execute("document.querySelectorAll('#engines input[data-engine]').forEach(i => { i.checked = false; i.dispatchEvent(new Event('change')); })");
+    await execute(`(() => { const text = document.querySelector('#text');
+      text.value = 'Motor escolhido à mão.'; text.dispatchEvent(new Event('input')); })()`);
+    await waitFor("document.querySelector('#generate').disabled === true");
+    await execute("document.querySelector('#engines input[data-engine=\"higgs\"]').click()");
+    await waitFor("document.querySelector('#generate').disabled === false");
+
+    // Motores em uma linha horizontal, sem fieldset; a Voz fica à direita.
+    assert.equal(await execute("document.querySelector('.voz-row fieldset') === null"), true);
+    assert.equal(await execute("document.querySelectorAll('.voz-row > *').length"), 2);
+    assert.equal(
+      await execute("document.querySelector('.voz-row #engines') !== null && document.querySelector('.voz-row #voice') !== null"),
+      true,
+    );
+    // Razão indisponível é curta e de uma linha: nada de stderr na tela.
+    assert.ok(
+      await execute("[...document.querySelectorAll('#engines .engine-reason')].every(n => !n.textContent.includes('\\n') && n.textContent.length <= 60)"),
+      'razão de motor longa/técnica na tela',
+    );
+
+    // Argumentos do launcher (second-instance): marca o motor, avisa por ~6 s
+    // que o Voz veio do launcher e destaca brevemente a caixa marcada.
+    app.emit("second-instance", {}, ["--engine=higgs"], process.cwd());
+    await waitFor("document.querySelector('#notice').textContent.startsWith('Aberto pelo launcher')");
+    assert.equal(await execute("document.querySelector('#notice').hidden"), false);
+    assert.equal(await execute("document.querySelector('#notice').dataset.kind"), "info");
+    assert.ok(await execute("document.querySelector('#notice').textContent.includes('Higgs')"));
+    assert.equal(await execute("document.querySelector('#engines input[data-engine=\"higgs\"]').checked"), true);
+    assert.equal(
+      await execute("document.querySelector('#engines .engine-option.highlight input[data-engine=\"higgs\"]') !== null"),
+      true,
+      'a caixa do motor marcado deve ser destacada',
+    );
+    // O destaque é breve (~2 s) e some sozinho.
+    await waitFor("document.querySelectorAll('#engines .engine-option.highlight').length === 0", 160);
+
+    // Argumento inválido continua com aviso claro, sem destacar motor.
+    app.emit("second-instance", {}, ["--engine=banana"], process.cwd());
+    await waitFor("document.querySelector('#notice').dataset.kind === 'warning'");
+    assert.ok(await execute("document.querySelector('#notice').textContent.includes('banana')"));
+
+    // Barra de progresso: fita de trechos com um segmento por trecho da sequência.
+    send({phase: "plan", engineList: ["chatterbox", "higgs"], engineChunks: [3, 2], totalChunks: 5});
+    await waitFor("document.querySelectorAll('#ribbon .seg').length === 5");
+    assert.equal(await execute("document.querySelectorAll('#ribbon .seg[data-engine=\"chatterbox\"]').length"), 3);
+    assert.equal(await execute("document.querySelectorAll('#ribbon .seg[data-engine=\"higgs\"]').length"), 2);
+    send({
+      phase: "generating", file: 1, files: 1, chunk: 2, chunks: 5, elapsedSec: 70, rtf: 6.1,
+      engine: "chatterbox", engineLabel: "Chatterbox", engineIndex: 1, engines: 2,
+      engineList: ["chatterbox", "higgs"], engineChunks: [3, 2], totalChunks: 5,
+      doneChunks: 1, currentChunk: 2,
+    });
+    await waitFor("document.querySelector('#voice-status').textContent.includes('Gerando')");
+    assert.equal(await execute("document.querySelector('#voice-status').dataset.state"), "generating");
+    assert.equal(await execute("document.querySelector('#voice-status').textContent"), "Gerando: Chatterbox, 1 de 2");
+    assert.equal(await execute("document.querySelectorAll('#ribbon .seg.done').length"), 1);
+    assert.equal(await execute("document.querySelectorAll('#ribbon .seg.active').length"), 1);
+    assert.ok(await execute("document.querySelector('#progress-text').textContent.includes('Gerando com Chatterbox (1 de 2), trecho 2 de 5')"));
+    assert.ok(await execute("document.querySelector('#progress-text').textContent.includes('1:10')"));
+    assert.equal(await execute("document.querySelector('#ribbon').getAttribute('aria-valuemax')"), "5");
+
+    // O main também emite progresso na fase de carregamento do modelo.
+    send({phase: "loading", engine: "higgs", engineLabel: "Higgs", engineIndex: 2, engines: 2});
+    await waitFor("document.querySelector('#voice-status').dataset.state === 'loading'");
+    assert.equal(await execute("document.querySelector('#voice-status').textContent"), "Carregando Higgs…");
+
+    // Screenshot da janela: topo com o selo ativo e a fita de trechos em uso.
+    await execute(`(() => { const text = document.querySelector('#text');
+      text.value = 'Olá! Este é um texto curto para mostrar a nova tela do Voz.';
+      text.dispatchEvent(new Event('input')); })()`);
+    await execute("document.querySelector('#notice').hidden = true");
+    // Espera a sondagem do Python assentar para a tela mostrar as razões curtas
+    // reais (ex.: "Pacote não instalado no Python") em vez de "Verificando…".
+    for (let index = 0; index < 320; index++) {
+      if (await execute("![...document.querySelectorAll('#engines .engine-reason')].some(n => n.textContent === 'Verificando o Python…')")) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    send({
+      phase: "generating", file: 1, files: 1, chunk: 3, chunks: 5, elapsedSec: 130, rtf: 6.1,
+      engine: "chatterbox", engineLabel: "Chatterbox", engineIndex: 1, engines: 2,
+      engineList: ["chatterbox", "higgs"], engineChunks: [3, 2], totalChunks: 5,
+      doneChunks: 2, currentChunk: 3,
+    });
+    await waitFor("document.querySelector('#voice-status').textContent.includes('Gerando')");
+    // Simula VRAM baixa: a faixa de atenção aparece na seção Voz (só aviso; o
+    // Gerar continua liberado) e a linha de memória mostra o valor simulado.
+    sendResources({
+      ram: { free: 16 * GIB, total: 32 * GIB },
+      vram: { free: 0.6 * GIB, total: 8 * GIB },
+      engines: ["higgs"],
+      check: {
+        level: "insuficiente",
+        mensagens: ["A GPU tem 0,6 GB livres e o Higgs precisa de cerca de 3,5 GB. Feche o que usa a GPU ou desmarque o Higgs."],
+      },
+    });
+    await waitFor("document.querySelector('#resource-band').hidden === false");
+    const bandText = await execute("document.querySelector('#resource-band-text').textContent");
+    assert.ok(bandText.includes("Higgs") && bandText.includes("0,6 GB"), "faixa de atenção: " + bandText);
+    assert.ok(await execute("document.querySelector('#memory-line').textContent.includes('VRAM livre 0,6 GB')"));
+    assert.equal(await execute("document.querySelector('#generate').disabled"), false, "a faixa é aviso; Gerar segue liberado");
+    // O screenshot mostra o caso comum (memória suficiente): a faixa some e
+    // fica só a linha discreta. A faixa em si já foi conferida acima.
+    sendResources({
+      ram: { free: 16 * GIB, total: 32 * GIB },
+      vram: { free: 8 * GIB, total: 8 * GIB },
+      engines: ["higgs"],
+      check: { level: "ok", mensagens: [] },
+    });
+    await waitFor("document.querySelector('#resource-band').hidden === true");
+    await execute("window.scrollTo(0, 0)");
+    await new Promise(resolve => setTimeout(resolve, 250));
+    // Caso comum: a tela cabe em 960x1000 sem rolagem.
+    assert.equal(
+      await execute("Math.ceil(document.documentElement.scrollHeight) <= window.innerHeight"),
+      true,
+      "a tela comum precisa caber em 960x1000 sem rolagem",
+    );
+    const image = await window.webContents.capturePage();
+    fs.writeFileSync(path.join(__dirname, "..", "docs", "tela-0.2.0.png"), image.toPNG());
+
+    // Tema no topo (Setor E): botão de ícone redondo no canto direito que abre o
+    // menu "Tema" com Claro / Escuro / Automático (sistema); o item em uso fica
+    // destacado e a escolha vai para o localStorage na chave 'tema' (padrão sistema).
+    assert.equal(await execute("document.querySelector('#theme-toggle').getAttribute('aria-label')"), "Tema");
+    assert.equal(await execute("document.querySelector('#theme-toggle').getAttribute('title')"), "Tema");
+    assert.equal(await execute("document.querySelector('#theme-toggle svg') !== null"), true);
+    assert.equal(await execute("document.querySelector('#theme-panel').hidden"), true);
+    assert.equal(await execute("document.documentElement.dataset.theme === undefined"), true);
+    assert.equal(await execute("localStorage.getItem('tema') === null"), true);
+
+    // Abre o menu: cabeçalho "Tema" e os três itens, cada um com ícone.
+    await execute("document.querySelector('#theme-toggle').click()");
+    await waitFor("document.querySelector('#theme-panel').hidden === false");
+    assert.equal(await execute("document.querySelector('#theme-panel .theme-panel-title').textContent"), "Tema");
+    assert.deepEqual(
+      await execute("[...document.querySelectorAll('#theme-panel .theme-item')].map(i => i.dataset.theme)"),
+      ["claro", "escuro", "sistema"],
+    );
+    assert.deepEqual(
+      await execute("[...document.querySelectorAll('#theme-panel .theme-item-label')].map(n => n.textContent)"),
+      ["Claro", "Escuro", "Automático (sistema)"],
+    );
+    assert.equal(await execute("document.querySelectorAll('#theme-panel .theme-item svg').length"), 3);
+    assert.equal(await execute("document.querySelector('#theme-panel .theme-item.active').dataset.theme"), "sistema");
+
+    // Escolhe Escuro: aplica na hora, fecha o menu e salva em 'tema'.
+    await execute("document.querySelector('#theme-panel .theme-item[data-theme=escuro]').click()");
+    assert.equal(await execute("document.querySelector('#theme-panel').hidden"), true);
+    assert.equal(await execute("document.documentElement.dataset.theme"), "dark");
+    assert.equal(await execute("localStorage.getItem('tema')"), "escuro");
+
+    // Escolhe Claro (reabrindo o menu) e confere o destaque do item ativo.
+    await execute("document.querySelector('#theme-toggle').click()");
+    await waitFor("document.querySelector('#theme-panel').hidden === false");
+    assert.equal(await execute("document.querySelector('#theme-panel .theme-item.active').dataset.theme"), "escuro");
+    await execute("document.querySelector('#theme-panel .theme-item[data-theme=claro]').click()");
+    assert.equal(await execute("document.documentElement.dataset.theme"), "light");
+    assert.equal(await execute("localStorage.getItem('tema')"), "claro");
+    // Screenshot no tema claro, com a mesma cena do escuro.
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const lightImage = await window.webContents.capturePage();
+    fs.writeFileSync(path.join(__dirname, "..", "docs", "tela-0.2.0-claro.png"), lightImage.toPNG());
+
+    // Volta para Automático (sistema): sem data-theme, seguindo o prefers-color-scheme.
+    await execute("document.querySelector('#theme-toggle').click()");
+    await waitFor("document.querySelector('#theme-panel').hidden === false");
+    await execute("document.querySelector('#theme-panel .theme-item[data-theme=sistema]').click()");
+    assert.equal(await execute("document.documentElement.dataset.theme === undefined"), true);
+    assert.equal(await execute("localStorage.getItem('tema')"), "sistema");
+    assert.equal(await execute("document.querySelector('#theme-panel .theme-item.active').dataset.theme"), "sistema");
 
     // Leitura de áudio restrita ao cache e à pasta de saída.
     const outside = await execute(`window.voz.invoke('read-audio', {path: ${JSON.stringify(path.join(directory, "fora.wav"))}})`);
     assert.equal(outside.ok, false);
     assert.ok(outside.message.includes("fora das pastas permitidas"));
 
-    // Configurações gravadas apenas no perfil isolado.
-    await execute("document.querySelector('#save-config').click()");
-    await waitFor("document.querySelector('#status').textContent === 'Configurações salvas.'");
-    const saved = JSON.parse(fs.readFileSync(path.join(directory, "userData", "config.json"), "utf8"));
-    assert.equal(saved.apiUrl, "http://127.0.0.1:8787");
-    assert.equal(saved.after.mode, "stop");
+    // Mostrar na pasta também recusa caminho fora das pastas permitidas.
+    const reveal = await execute(`window.voz.invoke('show-item', {path: ${JSON.stringify(path.join(directory, "fora.wav"))}})`);
+    assert.equal(reveal.ok, false);
+    assert.ok(reveal.message.includes("fora das pastas permitidas"));
 
-    // Modo 'other' sem modelo: Gerar bloqueado com aviso.
+    // Configurações gravadas apenas no perfil isolado; nada de campos antigos
+    // do launcher (a integração de controle foi removida).
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor("document.querySelector('#notice').textContent === 'Configurações salvas.'");
+    const configFile = path.join(directory, "userData", "config.json");
+    const saved = JSON.parse(fs.readFileSync(configFile, "utf8"));
+    assert.equal(
+      saved.apiUrl === undefined && saved.token === undefined && saved.launcherExe === undefined && saved.tokenFile === undefined,
+      true,
+      "não pode gravar campos do launcher",
+    );
+    assert.equal(saved.after === undefined && saved.stopRoles === undefined, true);
+
+    // Gerar: o clique fica "ocupado" na hora (Gerar desabilita com "Gerando…",
+    // Cancelar habilita) e grava os motores marcados antes de a geração começar.
+    // Cancelamos em seguida para não gerar de verdade neste teste.
     await execute(`(() => { const text = document.querySelector('#text');
-      text.value = 'Texto para o modo other.';
+      text.value = 'Texto para gerar.';
       text.dispatchEvent(new Event('input')); })()`);
     await waitFor("document.querySelector('#generate').disabled === false");
-    await execute(`(() => { const radio = document.querySelector('input[name="after-mode"][value="other"]');
-      radio.checked = true; radio.dispatchEvent(new Event('change')); })()`);
-    assert.equal(await execute("document.querySelector('#generate').disabled"), true);
-    assert.equal(await execute("document.querySelector('#after-warning').hidden"), false);
-    assert.ok(await execute("document.querySelector('#after-warning').textContent.includes('Escolha o modelo para carregar no fim.')"));
+    const busy = await execute(`(() => { document.querySelector('#generate').click();
+      return { generateDisabled: document.querySelector('#generate').disabled,
+        generateText: document.querySelector('#generate').textContent,
+        cancelDisabled: document.querySelector('#cancel').disabled }; })()`);
+    assert.deepEqual(busy, { generateDisabled: true, generateText: 'Gerando…', cancelDisabled: false });
+    let persisted = null;
+    for (let index = 0; index < 120 && !persisted; index++) {
+      try {
+        const data = JSON.parse(fs.readFileSync(configFile, "utf8"));
+        if (Array.isArray(data.engines) && data.engines.includes("higgs")) persisted = data;
+      } catch { /* arquivo ainda não gravado */ }
+      if (!persisted) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(persisted, "os motores marcados devem ser gravados ao gerar");
+    await execute("document.querySelector('#cancel').click()");
+    await waitFor("document.querySelector('#notice').dataset.kind === 'error'");
 
-    // Gerar usa e persiste a escolha atual dos rádios (mesmo antes de a geração falhar).
-    await execute(`(() => { const radio = document.querySelector('input[name="after-mode"][value="same"]');
-      radio.checked = true; radio.dispatchEvent(new Event('change')); })()`);
-    assert.equal(await execute("document.querySelector('#generate').disabled"), false);
-    await execute("document.querySelector('#generate').click()");
-    await waitFor("document.querySelector('#status').dataset.error === 'true'");
-    const persisted = JSON.parse(fs.readFileSync(path.join(directory, "userData", "config.json"), "utf8"));
-    assert.equal(persisted.after.mode, "same");
+    // Motor indisponível: só a razão curta na tela; o stderr vai em "Ver detalhes".
+    const stack = "STACKTRACE_NAO_DEVE_APARECER";
+    window.webContents.send("engines", [{
+      id: "kokoro", label: "Kokoro", resource: "cpu", ownVoice: true, available: false,
+      reason: "Pacote não instalado no Python",
+      detail: "Worker Python terminou inesperadamente (código 2).\n" + stack,
+    }]);
+    await waitFor("document.querySelector('#engines .engine-reason')?.textContent === 'Pacote não instalado no Python'");
+    assert.equal(await execute(`document.body.innerText.includes(${JSON.stringify(stack)})`), false, "stderr não pode aparecer na tela");
+    assert.equal(await execute("document.querySelector('#engines details.engine-details summary')?.textContent"), "Ver detalhes");
+    assert.ok(await execute(`document.querySelector('#engines details.engine-details pre')?.textContent.includes(${JSON.stringify(stack)})`));
+
+    // Seção 3: a caixa "Gerar de novo, sem reaproveitar" existe, começa
+    // desmarcada e não vai para o config.json.
+    assert.equal(await execute("document.querySelector('#regen') !== null"), true);
+    assert.equal(await execute("document.querySelector('#regen').checked"), false);
+    const savedNow = JSON.parse(fs.readFileSync(path.join(directory, "userData", "config.json"), "utf8"));
+    assert.equal(savedNow.regen === undefined, true, "a caixa de regerar não pode ser salva");
+
+    // Resultados: o reaproveitamento do cache aparece no texto da linha — tudo
+    // do cache mostra "Reaproveitado de uma geração anterior" e RTF "—"; o
+    // parcial mostra "N de T trechos reaproveitados".
+    await execute(`(() => {
+      results = [
+        { name: 'reuso', out: 'C:/cache/reuso.wav', ok: true, audioSec: 2, elapsedSec: 2, cachedChunks: 3, totalChunks: 3 },
+        { name: 'parcial', out: 'C:/cache/parcial.wav', ok: true, audioSec: 2, elapsedSec: 4, cachedChunks: 1, totalChunks: 3 },
+      ];
+      renderResults();
+      return true;
+    })()`);
+    const metas = await execute("[...document.querySelectorAll('#results .result .result-meta')].map(n => n.textContent)");
+    assert.equal(metas.length, 2);
+    assert.ok(metas[0].includes('Reaproveitado de uma geração anterior'), metas[0]);
+    assert.ok(metas[0].includes('RTF —'), metas[0]);
+    assert.ok(metas[1].includes('1 de 3 trechos reaproveitados'), metas[1]);
 
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
-    console.log("Electron", process.versions.electron, "— janela, tela, fila, limite e isolamento verificados sem erros de console.");
+    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
     app.exit(0);
   } catch (error) {
     console.error(error);

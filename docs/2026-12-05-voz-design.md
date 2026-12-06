@@ -2,6 +2,11 @@
 
 Data: 2026-12-05 · Substitui o desenho anterior (aba Voz dentro do launcher). O launcher não muda.
 
+> **Atualização (0.2.0):** o controle do launcher descrito abaixo foi **removido**.
+> A Voz não fala mais com a API de controle: não abre, não para nem consulta o
+> launcher. O launcher abre a Voz com `--engine`/`--model` e a Voz mostra o aviso
+> "Aberto pelo launcher: …". Ver `docs/2026-12-06-motores-design.md`.
+
 ## Por quê
 
 O usuário escreve roteiros (`Roteiro_Audio_*.txt`, 3.600 a 5.000 caracteres) para ouvir como áudio. O Higgs divide a GPU de 8 GB com o llama-server; a Voz cuida de liberar a GPU pelo launcher, gerar e deixar o servidor como o usuário quiser.

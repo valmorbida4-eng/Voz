@@ -1,38 +1,71 @@
-type VoiceKind = 'padrao' | 'alternativa' | 'outro';
-type AfterMode = 'stop' | 'same' | 'other';
-
 interface ProgressInfo {
-  file: number;
-  files: number;
-  chunk: number;
-  chunks: number;
-  elapsedSec: number;
-  rtf: number | null;
+  phase?: 'plan' | 'loading' | 'generating';
+  file?: number;
+  files?: number;
+  chunk?: number;
+  chunks?: number;
+  elapsedSec?: number;
+  rtf?: number | null;
+  engine?: string;
+  engineLabel?: string;
+  engineIndex?: number;
+  engines?: number;
+  engineList?: string[];
+  engineChunks?: number[];
+  totalChunks?: number;
+  doneChunks?: number;
+  currentChunk?: number;
 }
 
-interface LauncherModel {
-  path: string;
-  name: string;
+interface RamInfo {
+  free: number;
+  total: number;
 }
 
-interface LauncherState {
-  running: boolean;
-  model: string | null;
-  models: LauncherModel[];
+interface VramInfo {
+  free: number | null;
+  total: number | null;
+}
+
+interface ResourceCheck {
+  level: 'ok' | 'atencao' | 'insuficiente';
+  mensagens: string[];
+}
+
+interface ResourceState {
+  ram: RamInfo | null;
+  vram: VramInfo | null;
+  engines: string[];
+  check: ResourceCheck;
+}
+
+interface EngineInfo {
+  id: string;
+  label: string;
+  resource: 'gpu' | 'cpu';
+  ownVoice: boolean;
+  available: boolean;
+  reason: string | null;
+  detail: string | null;
+}
+
+interface Voice {
+  id: string;
+  label: string;
+  wav: string;
+  refText: string | null;
 }
 
 interface AppConfig {
   exe: string;
   model: string;
   tokenizer: string;
-  launcherExe: string;
-  apiUrl: string;
-  token: string;
-  tokenFile: string;
   outDir: string;
-  voice: VoiceKind;
+  python: string;
+  voice: string;
   voiceOutro: string;
-  after: { mode: AfterMode; model?: string };
+  engines: string[];
+  updateCheck: boolean;
 }
 
 interface AppDefaults {
@@ -40,14 +73,15 @@ interface AppDefaults {
   model: string;
   tokenizer: string;
   voices: { padrao: string; alternativa: string };
-  tokenFile: string;
-  launcherExe: string;
 }
 
 interface AppState {
   config: AppConfig;
   defaults: AppDefaults;
-  launcher: LauncherState | { error: string };
+  engines: EngineInfo[];
+  selectedEngines: string[];
+  voices: Voice[];
+  resources: ResourceState;
   busy: boolean;
   platform: string;
   maxChars: number;
@@ -60,6 +94,18 @@ interface RunnerResult {
   error?: string;
   audioSec?: number;
   elapsedSec?: number;
+  cachedChunks?: number;
+  totalChunks?: number;
+}
+
+interface UpdateInfo {
+  status: string;
+  version?: string;
+  current?: string;
+  url?: string;
+  tag?: string;
+  notes?: string;
+  error?: string;
 }
 
 interface QueueItem {
@@ -67,26 +113,45 @@ interface QueueItem {
   text: string;
 }
 
+type VoiceStatus = 'ready' | 'loading' | 'generating' | 'cancelling' | 'done' | 'error';
+
 interface VozApi {
   invoke<T = unknown>(
     channel: string,
     input?: object,
   ): Promise<{ ok: true; data: T } | { ok: false; message: string }>;
   onProgress(listener: (progress: ProgressInfo) => void): void;
+  onWarning(listener: (text: string) => void): void;
+  onEngines(listener: (engines: EngineInfo[]) => void): void;
+  onResources(listener: (resources: ResourceState) => void): void;
+  onUpdate(listener: (update: UpdateInfo) => void): void;
+  onArgs(listener: (payload: { engines: string[] | null; warnings: string[]; announcement?: string | null }) => void): void;
 }
 
 interface Window {
   voz: VozApi;
 }
 
+/** Anúncio do launcher e destaque dos motores: durações (ms). */
+const ARGS_NOTICE_MS = 6000;
+const ARGS_HIGHLIGHT_MS = 2000;
+/** Releitura de RAM/VRAM enquanto a janela está visível e ociosa (ms). */
+const RESOURCE_REFRESH_MS = 10000;
+
 let state: AppState | undefined;
+let pendingEngines: EngineInfo[] | null = null;
 let queue: QueueItem[] = [];
-let lastRtf: number | null = null;
-let rtfSum = 0;
-let rtfCount = 0;
 let results: RunnerResult[] = [];
-let currentOut = '';
 let busy = false;
+let availableUpdate = false;
+let pendingArgs: { engines: string[] | null; warnings: string[]; announcement?: string | null } | null = null;
+let noticeTimer: number | undefined;
+let noticeSeq = 0;
+let highlightTimer: number | undefined;
+let resourceTimer: number | undefined;
+
+/** Plano da fita de trechos: motores na ordem e quantos trechos cada um gera. */
+let ribbonPlan: { engines: string[]; chunks: number[]; total: number } | null = null;
 
 function field<T extends HTMLElement = HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -102,10 +167,47 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function setStatus(text: string, error = false): void {
-  const node = field('status');
+/** Faixa de avisos/erros no topo do conteúdo. `autoHideMs` some sozinha depois. */
+function showNotice(text: string, kind: 'info' | 'warning' | 'error' = 'info', autoHideMs = 0): void {
+  const node = field('notice');
+  noticeSeq += 1;
+  const seq = noticeSeq;
+  if (noticeTimer !== undefined) {
+    window.clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+  }
   node.textContent = text;
-  node.dataset.error = String(error);
+  node.dataset.kind = kind;
+  node.hidden = !text;
+  if (text && autoHideMs > 0) {
+    noticeTimer = window.setTimeout(() => {
+      // Só apaga se nenhum aviso mais novo substituiu este.
+      if (noticeSeq === seq) {
+        node.textContent = '';
+        node.hidden = true;
+      }
+      noticeTimer = undefined;
+    }, autoHideMs);
+  }
+}
+
+function clearNotice(): void {
+  showNotice('');
+}
+
+function setStatus(text: string, error = false): void {
+  showNotice(text, error ? 'error' : 'info');
+}
+
+function showWarning(text: string): void {
+  showNotice(text, 'warning');
+}
+
+/** Selo da voz na barra do topo. */
+function setVoiceStatus(status: VoiceStatus, text: string): void {
+  const node = field('voice-status');
+  node.textContent = text;
+  node.dataset.state = status;
 }
 
 async function invoke<T>(channel: string, input?: object): Promise<T> {
@@ -115,20 +217,102 @@ async function invoke<T>(channel: string, input?: object): Promise<T> {
 }
 
 function clock(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
+  // Trunca como o player de áudio, para os dois mostrarem a mesma duração.
+  const total = Math.max(0, Math.floor(seconds));
   const m = Math.floor(total / 60);
   const s = total % 60;
   return m + ':' + String(s).padStart(2, '0');
 }
 
+function humanDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return total + ' s';
+  const minutes = Math.round(total / 60);
+  if (minutes < 60) return minutes + ' min';
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m ? h + ' h ' + m + ' min' : h + ' h';
+}
+
+/** Faixa curta em segundos: "6 a 10 s"; acima de um minuto, usa `humanDuration`. */
+function secondsRange(min: number, max: number): string {
+  if (min < 60 && max < 60) {
+    return Math.max(0, Math.round(min)) + ' a ' + Math.max(0, Math.round(max)) + ' s';
+  }
+  return humanDuration(min) + ' a ' + humanDuration(max);
+}
+
 function formatSec(seconds: number | undefined): string {
   if (seconds === undefined) return '—';
-  const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 }).format(seconds);
-  return clock(seconds) + ' (' + number + ' s)';
+  return clock(seconds);
 }
 
 function maxChars(): number {
   return state?.maxChars ?? 10000;
+}
+
+function engineById(id: string): EngineInfo | undefined {
+  return state?.engines.find((engine) => engine.id === id);
+}
+
+/** Motores marcados na tela; vazio quando nenhum. */
+function checkedEngines(): string[] {
+  return Array.from(
+    document.querySelectorAll<HTMLInputElement>('#engines input[data-engine]'),
+  )
+    .filter((input) => input.checked)
+    .map((input) => input.dataset.engine!);
+}
+
+function enginesReady(): boolean {
+  return checkedEngines().length > 0;
+}
+
+/** "3,5 GB": valor em bytes com uma casa decimal no formato pt-BR. */
+function gb(bytes: number): string {
+  return (Math.max(0, bytes) / (1024 ** 3)).toFixed(1).replace('.', ',') + ' GB';
+}
+
+/**
+ * Linha de memória da seção Voz e faixa de atenção quando a RAM/VRAM não basta
+ * para os motores marcados. A faixa é só aviso: o Gerar continua liberado.
+ */
+function renderResources(): void {
+  const line = field('memory-line');
+  const band = field('resource-band');
+  if (!state) return;
+  const res = state.resources;
+  const ramText = res?.ram ? `RAM livre ${gb(res.ram.free)} de ${gb(res.ram.total)}` : 'RAM desconhecida';
+  const vramText =
+    res?.vram && res.vram.free !== null && res.vram.total !== null
+      ? `VRAM livre ${gb(res.vram.free)} de ${gb(res.vram.total)}`
+      : 'VRAM desconhecida';
+  line.textContent = 'Memória: ' + ramText + '; ' + vramText + '.';
+
+  const level = res?.check.level ?? 'ok';
+  const mensagens = res?.check.mensagens ?? [];
+  band.dataset.level = level;
+  band.hidden = level === 'ok' || mensagens.length === 0;
+  field('resource-band-text').textContent = mensagens.join(' ');
+}
+
+/** Relê a memória no processo principal para os motores marcados na tela. */
+async function updateResources(): Promise<void> {
+  try {
+    const fresh = await invoke<ResourceState>('resources', { engines: checkedEngines() });
+    if (state) state.resources = fresh;
+    renderResources();
+  } catch {
+    /* sem medição: segue com o que já havia */
+  }
+}
+
+/** Releitura periódica só com a janela visível e sem geração em andamento. */
+function startResourceTimer(): void {
+  if (resourceTimer !== undefined) window.clearInterval(resourceTimer);
+  resourceTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible' && !busy) void updateResources();
+  }, RESOURCE_REFRESH_MS);
 }
 
 async function updateEstimate(): Promise<void> {
@@ -137,7 +321,7 @@ async function updateEstimate(): Promise<void> {
   const limit = maxChars();
   const counter = field('char-count');
   counter.textContent =
-    chars.toLocaleString('pt-BR') + ' / ' + limit.toLocaleString('pt-BR') + ' caracteres';
+    chars.toLocaleString('pt-BR') + ' / ' + limit.toLocaleString('pt-BR');
   counter.dataset.error = String(chars > limit);
   updateButtons();
   if (!text.trim()) {
@@ -145,32 +329,25 @@ async function updateEstimate(): Promise<void> {
     return;
   }
   try {
-    const est = await invoke<{ audioSec: number; minSec: number; maxSec: number }>('estimate', { text });
+    const est = await invoke<{ audioSec: number; minSec: number; maxSec: number }>('estimate', {
+      text,
+      engines: checkedEngines(),
+    });
     field('estimate').textContent =
-      '≈ ' +
-      clock(est.audioSec) +
-      ' de áudio · entre ' +
-      clock(est.minSec) +
-      ' e ' +
-      clock(est.maxSec) +
-      ' para gerar';
+      'Cerca de ' + humanDuration(est.audioSec) + ' de áudio; leva de ' +
+      secondsRange(est.minSec, est.maxSec);
   } catch (err) {
     setStatus(message(err), true);
   }
 }
 
-function afterReady(): boolean {
-  if (selectedAfterMode() !== 'other') return true;
-  return field<HTMLSelectElement>('after-model').value !== '';
-}
-
 function updateButtons(): void {
   const text = field<HTMLTextAreaElement>('text').value;
-  const ready =
-    !busy &&
-    afterReady() &&
-    (queue.length > 0 || (text.trim().length > 0 && text.length <= maxChars()));
-  field<HTMLButtonElement>('generate').disabled = !ready;
+  const hasWork = queue.length > 0 || (text.trim().length > 0 && text.length <= maxChars());
+  const ready = !busy && enginesReady() && hasWork;
+  const generate = field<HTMLButtonElement>('generate');
+  generate.disabled = !ready;
+  generate.textContent = busy ? 'Gerando…' : 'Gerar áudio';
   field<HTMLButtonElement>('cancel').disabled = !busy;
 }
 
@@ -179,23 +356,115 @@ function setBusy(next: boolean): void {
   updateButtons();
 }
 
-function updateAfterVisibility(): void {
-  const mode = selectedAfterMode();
-  const hasModel = field<HTMLSelectElement>('after-model').value !== '';
-  field('after-model-label').hidden = mode !== 'other';
-  field('after-warning').hidden = !(mode === 'other' && !hasModel);
-  updateButtons();
-}
-
-function selectedAfterMode(): AfterMode {
-  const checked = document.querySelector<HTMLInputElement>('input[name="after-mode"]:checked');
-  const mode = checked?.value;
-  return mode === 'same' || mode === 'other' ? mode : 'stop';
-}
-
 function updateVoiceOutroVisibility(): void {
   const kind = field<HTMLSelectElement>('voice').value;
   field('voice-outro-label').hidden = kind !== 'outro';
+}
+
+/** Destaca brevemente (~2 s) as caixas dos motores marcados. */
+function highlightEngines(ids: readonly string[]): void {
+  const wanted = new Set(ids);
+  const boxes = document.querySelectorAll<HTMLElement>('#engines .engine-option');
+  boxes.forEach((box) => {
+    const input = box.querySelector<HTMLInputElement>('input[data-engine]');
+    box.classList.toggle('highlight', Boolean(input && wanted.has(input.dataset.engine!)));
+  });
+  if (highlightTimer !== undefined) window.clearTimeout(highlightTimer);
+  highlightTimer = window.setTimeout(() => {
+    document
+      .querySelectorAll('#engines .engine-option.highlight')
+      .forEach((box) => box.classList.remove('highlight'));
+    highlightTimer = undefined;
+  }, ARGS_HIGHLIGHT_MS);
+}
+
+function renderEngines(): void {
+  if (!state) return;
+  const container = field('engines');
+  const chosen = new Set(checkedEngines());
+  container.textContent = '';
+  for (const engine of state.engines) {
+    const box = document.createElement('div');
+    box.className = 'engine-option';
+    const label = document.createElement('label');
+    label.className = 'check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.engine = engine.id;
+    input.disabled = !engine.available;
+    input.checked = chosen.size ? chosen.has(engine.id) : state.selectedEngines.includes(engine.id);
+    input.title = engine.available ? engine.label : engine.reason || engine.label;
+    input.addEventListener('change', onEnginesChanged);
+    const text = document.createElement('span');
+    text.textContent = engine.label + (engine.resource === 'gpu' ? ' (GPU)' : ' (CPU)');
+    label.append(input, text);
+    box.append(label);
+    if (!engine.available && engine.reason) {
+      // Só a razão curta e humana aparece; o texto técnico fica em "Ver detalhes".
+      const reason = document.createElement('span');
+      reason.className = 'engine-reason';
+      reason.textContent = engine.reason;
+      box.append(reason);
+      if (engine.detail) {
+        const details = document.createElement('details');
+        details.className = 'engine-details';
+        const summary = document.createElement('summary');
+        summary.textContent = 'Ver detalhes';
+        const pre = document.createElement('pre');
+        pre.textContent = engine.detail;
+        details.append(summary, pre);
+        box.append(details);
+      }
+    }
+    container.append(box);
+  }
+  const available = state.engines.filter((engine) => engine.available);
+  field('engine-note').textContent = available.length
+    ? ''
+    : 'Nenhum motor disponível: configure o Python ou o higgs_cli nas Configurações.';
+}
+
+function renderVoices(): void {
+  if (!state) return;
+  const select = field<HTMLSelectElement>('voice');
+  const previous = select.value;
+  select.textContent = '';
+  const option = (id: string, label: string) => {
+    const item = document.createElement('option');
+    item.value = id;
+    item.textContent = label;
+    select.append(item);
+  };
+  for (const voice of state.voices) option(voice.id, voice.label);
+  // "Voz própria do modelo" só quando o único motor marcado é o Chatterbox.
+  const checked = checkedEngines();
+  const onlyChatterbox = checked.length === 1 && checked[0] === 'chatterbox';
+  if (onlyChatterbox && engineById('chatterbox')?.ownVoice) option('own', 'Voz própria do modelo');
+  option('outro', 'Outro WAV…');
+
+  const options = Array.from(select.options).map((item) => item.value);
+  const wanted = previous || state.config.voice;
+  if (wanted && options.includes(wanted)) {
+    select.value = wanted;
+  } else if (options.includes('padrao')) {
+    select.value = 'padrao';
+  } else if (select.options.length > 0) {
+    select.value = select.options[0].value;
+  }
+  updateVoiceOutroVisibility();
+}
+
+function onEnginesChanged(): void {
+  const select = field<HTMLSelectElement>('voice');
+  const hadOwn = select.value === 'own';
+  renderVoices();
+  if (hadOwn && select.value !== 'own') {
+    showWarning(
+      'A voz própria do modelo só é oferecida quando só o Chatterbox está marcado. A voz voltou para Padrão.',
+    );
+  }
+  void updateEstimate();
+  void updateResources();
 }
 
 function renderQueue(): void {
@@ -203,17 +472,20 @@ function renderQueue(): void {
   list.textContent = '';
   if (queue.length === 0) {
     const empty = document.createElement('li');
-    empty.className = 'muted';
+    empty.className = 'empty';
     empty.textContent = 'Nenhum arquivo na fila.';
     list.append(empty);
   } else {
     queue.forEach((item, index) => {
       const row = document.createElement('li');
+      row.className = 'tag';
       const label = document.createElement('span');
       label.textContent = item.name + '.wav';
       const remove = document.createElement('button');
       remove.type = 'button';
-      remove.textContent = 'Remover';
+      remove.textContent = '✕';
+      remove.title = 'Remover da fila';
+      remove.setAttribute('aria-label', 'Remover ' + item.name + '.wav da fila');
       remove.addEventListener('click', () => {
         queue.splice(index, 1);
         renderQueue();
@@ -226,158 +498,177 @@ function renderQueue(): void {
   updateButtons();
 }
 
-function renderLauncher(): void {
-  if (!state) return;
-  const badge = field('launcher-status');
-  const launcher = state.launcher;
-  const select = field<HTMLSelectElement>('server-model');
-  select.textContent = '';
-
-  if ('error' in launcher) {
-    badge.textContent = 'Launcher indisponível';
-    badge.dataset.state = 'stopped';
-    badge.title = launcher.error;
-    select.disabled = true;
-    field<HTMLButtonElement>('server-start').disabled = true;
-    field<HTMLButtonElement>('server-stop').disabled = true;
-    field('launcher-detail').textContent = launcher.error;
-    renderAfterModels([]);
-    return;
-  }
-
-  select.disabled = false;
-  for (const model of launcher.models) {
-    const option = document.createElement('option');
-    option.value = model.path;
-    option.textContent = model.name || model.path;
-    select.append(option);
-  }
-  if (launcher.model) select.value = launcher.model;
-
-  badge.textContent = launcher.running ? 'Servidor rodando' : 'Servidor parado';
-  badge.dataset.state = launcher.running ? 'running' : 'stopped';
-  field<HTMLButtonElement>('server-start').disabled = false;
-  field<HTMLButtonElement>('server-stop').disabled = !launcher.running;
-
-  const running = launcher.models.find((model) => model.path === launcher.model);
-  field('launcher-detail').textContent = launcher.running
-    ? 'Modelo ativo: ' + (running?.name || launcher.model)
-    : 'Nenhum servidor principal rodando.';
-  renderAfterModels(launcher.models);
-}
-
-function renderAfterModels(models: LauncherModel[]): void {
-  if (!state) return;
-  const select = field<HTMLSelectElement>('after-model');
-  const previous = select.value;
-  select.textContent = '';
-  for (const model of models) {
-    const option = document.createElement('option');
-    option.value = model.path;
-    option.textContent = model.name || model.path;
-    select.append(option);
-  }
-  if (previous) select.value = previous;
-  if (state.config.after.mode === 'other' && state.config.after.model) {
-    select.value = state.config.after.model;
-  }
-  updateAfterVisibility();
-}
-
 function fillConfig(): void {
   if (!state) return;
   const config = state.config;
   field<HTMLInputElement>('cfg-exe').value = config.exe;
   field<HTMLInputElement>('cfg-model').value = config.model;
   field<HTMLInputElement>('cfg-tokenizer').value = config.tokenizer;
-  field<HTMLInputElement>('cfg-launcher').value = config.launcherExe;
-  field<HTMLInputElement>('cfg-api').value = config.apiUrl;
-  field<HTMLInputElement>('cfg-token').value = config.token;
-  field<HTMLInputElement>('cfg-token-file').value = config.tokenFile;
+  field<HTMLInputElement>('cfg-python').value = config.python;
   field<HTMLInputElement>('out-dir').value = config.outDir;
-  field<HTMLSelectElement>('voice').value = config.voice;
-  field<HTMLInputElement>('voice-outro').value = config.voiceOutro;
+  const voice = field<HTMLSelectElement>('voice');
+  if (Array.from(voice.options).some((item) => item.value === config.voice)) {
+    voice.value = config.voice;
+  }
+  field('voice-outro').textContent = config.voiceOutro || 'nenhum';
+  field<HTMLInputElement>('update-check').checked = config.updateCheck;
   if (!field<HTMLInputElement>('paste-name').value) field<HTMLInputElement>('paste-name').value = 'voz';
-  document.querySelectorAll<HTMLInputElement>('input[name="after-mode"]').forEach((radio) => {
-    radio.checked = radio.value === config.after.mode;
-  });
   updateVoiceOutroVisibility();
-  updateAfterVisibility();
 }
 
 async function loadState(): Promise<void> {
   state = await invoke<AppState>('state');
+  // A sondagem do Python pode terminar enquanto o estado ainda carrega.
+  if (pendingEngines) {
+    state.engines = pendingEngines;
+    pendingEngines = null;
+  }
+  renderEngines();
+  renderVoices();
   fillConfig();
-  renderLauncher();
+  renderResources();
   updateEstimate();
 }
 
-async function refreshLauncher(): Promise<void> {
-  const fresh = await invoke<AppState>('state');
-  if (!state) {
-    state = fresh;
-  } else {
-    state.launcher = fresh.launcher;
-    state.busy = fresh.busy;
-  }
-  renderLauncher();
+// --- Fita de trechos -------------------------------------------------------
+
+function resetRibbon(): void {
+  ribbonPlan = null;
+  const ribbon = field('ribbon');
+  ribbon.textContent = '';
+  ribbon.setAttribute('aria-valuemax', '0');
+  ribbon.setAttribute('aria-valuenow', '0');
 }
 
+function setRibbonPlan(plan: ProgressInfo): void {
+  const engines = plan.engineList ?? [];
+  const chunks = plan.engineChunks ?? [];
+  const total = plan.totalChunks ?? chunks.reduce((sum, n) => sum + n, 0);
+  ribbonPlan = { engines, chunks, total };
+  const ribbon = field('ribbon');
+  ribbon.textContent = '';
+  for (let engineIndex = 0; engineIndex < engines.length; engineIndex++) {
+    const count = chunks[engineIndex] ?? 0;
+    for (let i = 0; i < count; i++) {
+      const seg = document.createElement('span');
+      seg.className = 'seg';
+      seg.dataset.engine = engines[engineIndex];
+      ribbon.append(seg);
+    }
+  }
+  ribbon.setAttribute('aria-valuemax', String(total));
+  ribbon.setAttribute('aria-valuenow', '0');
+}
+
+function updateRibbon(done: number, active: number): void {
+  const segments = field('ribbon').querySelectorAll<HTMLElement>('.seg');
+  segments.forEach((seg, index) => {
+    seg.classList.toggle('done', index < done);
+    seg.classList.toggle('active', index === active);
+  });
+  const total = ribbonPlan?.total ?? segments.length;
+  field('ribbon').setAttribute('aria-valuenow', String(Math.min(done, total)));
+}
+
+// --- Resultados ------------------------------------------------------------
+
 function renderResults(): void {
-  const panel = field('results');
-  panel.textContent = '';
+  const list = field('results');
+  list.textContent = '';
   if (results.length === 0) {
-    panel.hidden = true;
+    const empty = document.createElement('li');
+    empty.className = 'empty muted';
+    empty.textContent = 'Nenhum áudio gerado ainda.';
+    list.append(empty);
     return;
   }
-  panel.hidden = false;
   for (const result of results) {
-    const row = document.createElement('div');
-    row.className = 'result-row';
-    const label = document.createElement('span');
+    const row = document.createElement('li');
+    row.className = 'result';
+    const main = document.createElement('div');
+    main.className = 'result-main';
+    const name = document.createElement('span');
+    name.className = 'result-name';
+    name.textContent = result.name + '.wav';
+    const meta = document.createElement('span');
+    meta.className = 'result-meta';
+    main.append(name, meta);
+    row.append(main);
+
     if (result.ok) {
-      label.textContent = result.name + '.wav · ' + formatSec(result.audioSec);
-    } else {
-      label.textContent = result.name + '.wav · ' + (result.error || 'falhou');
-      label.dataset.error = 'true';
-    }
-    row.append(label);
-    if (result.ok) {
+      const rtf = result.elapsedSec && result.audioSec ? result.elapsedSec / result.audioSec : null;
+      const total = result.totalChunks ?? 0;
+      const cached = result.cachedChunks ?? 0;
+      const allCached = total > 0 && cached === total;
+      let note = '';
+      if (allCached) note = 'Reaproveitado de uma geração anterior; ';
+      else if (cached > 0) note = cached + ' de ' + total + ' trechos reaproveitados; ';
+      const rtfText = allCached || rtf === null
+        ? '—'
+        : rtf.toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+      meta.textContent = formatSec(result.audioSec) + ', ' + note + 'RTF ' + rtfText;
+
+      const actions = document.createElement('div');
+      actions.className = 'result-actions';
+
+      const audio = document.createElement('audio');
+      audio.controls = true;
+      audio.hidden = true;
+      audio.dataset.out = result.out;
+
       const play = document.createElement('button');
       play.type = 'button';
       play.textContent = 'Ouvir';
       play.addEventListener('click', () => {
-        void loadAudio(result.out, result);
+        void playResult(result.out, audio);
       });
+
       const save = document.createElement('button');
       save.type = 'button';
-      save.textContent = 'Salvar WAV…';
+      save.textContent = 'Salvar como…';
       save.addEventListener('click', () => {
         void saveWav(result.out, result.name);
       });
-      row.append(play, save);
+
+      const reveal = document.createElement('button');
+      reveal.type = 'button';
+      reveal.textContent = 'Mostrar na pasta';
+      reveal.addEventListener('click', () => {
+        void revealResult(result.out);
+      });
+
+      actions.append(play, save, reveal);
+      row.append(audio, actions);
+    } else {
+      meta.dataset.error = 'true';
+      meta.textContent = result.error || 'falhou';
     }
-    panel.append(row);
+    list.append(row);
   }
 }
 
-async function loadAudio(out: string, result?: RunnerResult): Promise<void> {
-  const payload = await invoke<{ data: Uint8Array; mime: string }>('read-audio', { path: out });
-  const bytes = payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data);
-  const blob = new Blob([new Uint8Array(bytes)], { type: payload.mime || 'audio/wav' });
-  const player = field<HTMLAudioElement>('player');
-  const previous = player.dataset.url;
-  if (previous) URL.revokeObjectURL(previous);
-  const url = URL.createObjectURL(blob);
-  player.dataset.url = url;
-  player.src = url;
-  player.hidden = false;
-  currentOut = out;
-  field<HTMLButtonElement>('save-wav').disabled = false;
-  field('result-time').textContent = 'Tempo: ' + formatSec(result?.audioSec);
-  const average = rtfCount > 0 ? rtfSum / rtfCount : null;
-  field('result-rtf').textContent =
-    'RTF: ' + (average !== null ? average.toLocaleString('pt-BR') : '—');
+async function playResult(out: string, audio: HTMLAudioElement): Promise<void> {
+  try {
+    if (!audio.dataset.loaded) {
+      const payload = await invoke<{ data: Uint8Array; mime: string }>('read-audio', { path: out });
+      const bytes = payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data);
+      const blob = new Blob([new Uint8Array(bytes)], { type: payload.mime || 'audio/wav' });
+      audio.src = URL.createObjectURL(blob);
+      audio.dataset.loaded = '1';
+    }
+    audio.hidden = false;
+    await audio.play();
+  } catch (err) {
+    setStatus(message(err), true);
+  }
+}
+
+async function revealResult(out: string): Promise<void> {
+  try {
+    await invoke('show-item', { path: out });
+  } catch (err) {
+    setStatus(message(err), true);
+  }
 }
 
 async function saveWav(source: string, name: string): Promise<void> {
@@ -403,35 +694,6 @@ async function openTexts(): Promise<void> {
   }
 }
 
-async function startServer(): Promise<void> {
-  const model = field<HTMLSelectElement>('server-model').value;
-  if (!model) {
-    setStatus('Escolha um modelo.', true);
-    return;
-  }
-  setStatus('Iniciando o servidor…');
-  try {
-    await invoke('server-start', { model });
-    await refreshLauncher();
-    setStatus('Servidor iniciado.');
-  } catch (err) {
-    setStatus(message(err), true);
-    await refreshLauncher().catch(() => undefined);
-  }
-}
-
-async function stopServer(): Promise<void> {
-  setStatus('Parando o servidor…');
-  try {
-    await invoke('server-stop');
-    await refreshLauncher();
-    setStatus('Servidor parado.');
-  } catch (err) {
-    setStatus(message(err), true);
-    await refreshLauncher().catch(() => undefined);
-  }
-}
-
 async function runGeneration(): Promise<void> {
   const text = field<HTMLTextAreaElement>('text').value;
   let jobs: QueueItem[];
@@ -444,70 +706,69 @@ async function runGeneration(): Promise<void> {
     jobs = [{ name: value('paste-name') || 'voz', text }];
   }
 
-  lastRtf = null;
-  rtfSum = 0;
-  rtfCount = 0;
   results = [];
   renderResults();
+  clearNotice();
+  resetRibbon();
+  field('progress-wrap').hidden = false;
   field('progress-text').textContent = 'Preparando a geração…';
+  setVoiceStatus('loading', 'Carregando modelo…');
   setBusy(true);
-  setStatus('Liberando a GPU e gerando…');
   try {
-    const after = await persistAfter();
+    const engines = checkedEngines();
+    await invoke<AppConfig>('save-config', {
+      engines,
+      voice: field<HTMLSelectElement>('voice').value,
+    });
     const got = await invoke<RunnerResult[]>('generate', {
       mode,
       jobs,
-      after,
+      engines,
+      regenerate: field<HTMLInputElement>('regen').checked,
     });
     results = got;
     renderResults();
     const ok = got.filter((result) => result.ok);
     const failed = got.filter((result) => !result.ok);
     if (ok.length > 0) {
+      setVoiceStatus('done', 'Concluído');
       setStatus(
         'Concluído: ' + ok.length + ' arquivo(s) gerado(s).' +
           (failed.length ? ' ' + failed.length + ' falha(s).' : ''),
       );
-      await loadAudio(ok[ok.length - 1].out, ok[ok.length - 1]);
+      const last = ok[ok.length - 1];
+      const audio = listAudioFor(last.out);
+      if (audio) void playResult(last.out, audio);
     } else {
+      setVoiceStatus('error', 'Erro');
       setStatus(failed[0]?.error || 'Nenhum arquivo foi gerado.', true);
     }
   } catch (err) {
+    setVoiceStatus('error', 'Erro');
     setStatus(message(err), true);
   } finally {
     setBusy(false);
-    field('progress').hidden = true;
+    field('progress-wrap').hidden = true;
     field('progress-text').textContent = '';
+    resetRibbon();
   }
 }
 
-function currentAfter(): { mode: AfterMode; model?: string } {
-  return {
-    mode: selectedAfterMode(),
-    model: field<HTMLSelectElement>('after-model').value || undefined,
-  };
-}
-
-/** Persiste a escolha atual dos rádios (e do modelo) antes de gerar. */
-async function persistAfter(): Promise<{ mode: AfterMode; model?: string }> {
-  const after = currentAfter();
-  const saved = await invoke<AppConfig>('save-config', { after });
-  if (state) state.config = saved;
-  return after;
+function listAudioFor(out: string): HTMLAudioElement | null {
+  const nodes = document.querySelectorAll<HTMLAudioElement>('#results audio');
+  for (const node of nodes) if (node.dataset.out === out) return node;
+  return null;
 }
 
 async function saveSettings(): Promise<void> {
-  // Só campos comuns: caminhos são definidos no processo principal pelos diálogos.
   const patch = {
-    apiUrl: value('cfg-api'),
-    token: field<HTMLInputElement>('cfg-token').value,
     voice: field<HTMLSelectElement>('voice').value,
-    after: currentAfter(),
+    engines: checkedEngines(),
+    updateCheck: field<HTMLInputElement>('update-check').checked,
   };
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
     setStatus('Configurações salvas.');
-    await refreshLauncher().catch(() => undefined);
   } catch (err) {
     setStatus(message(err), true);
   }
@@ -524,25 +785,93 @@ function bindPick(buttonId: string, kind: string, target: string, targetId: stri
   });
 }
 
+function renderUpdate(info: UpdateInfo | null): void {
+  const badge = field('update-badge');
+  const status = field('update-status');
+  const apply = field<HTMLButtonElement>('apply-update');
+  availableUpdate = false;
+  apply.disabled = true;
+  badge.hidden = true;
+  if (!info) return;
+  if (info.status === 'available') {
+    availableUpdate = true;
+    badge.hidden = false;
+    badge.textContent = 'Nova versão disponível';
+    status.textContent = 'Versão ' + info.version + ' disponível para download e instalação.';
+    apply.disabled = false;
+  } else if (info.status === 'current') {
+    status.textContent = 'Você está na versão mais recente (' + (info.current || '') + ').';
+  } else if (info.status === 'unsupported') {
+    badge.hidden = !info.version;
+    badge.textContent = 'Nova versão disponível';
+    status.textContent = info.version
+      ? 'Versão ' + info.version + ' disponível; baixe o pacote na página da release.'
+      : 'Atualização automática disponível apenas no Windows.';
+  } else if (info.status === 'asset_unavailable') {
+    status.textContent = 'Há uma versão nova sem pacote instalável; abra a página da release.';
+  } else if (info.status === 'no_release') {
+    status.textContent = 'Nenhuma release publicada ainda.';
+  } else if (info.status === 'error') {
+    status.textContent = info.error || 'Não foi possível verificar as releases.';
+  }
+}
+
+async function checkUpdateNow(): Promise<void> {
+  const status = field('update-status');
+  const button = field<HTMLButtonElement>('check-update');
+  button.disabled = true;
+  status.textContent = 'Consultando as releases…';
+  try {
+    renderUpdate(await invoke<UpdateInfo>('update-check'));
+  } catch (err) {
+    status.textContent = message(err);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function applyUpdate(): Promise<void> {
+  if (!availableUpdate) return;
+  const status = field('update-status');
+  const button = field<HTMLButtonElement>('apply-update');
+  button.disabled = true;
+  status.textContent = 'Baixando e conferindo o SHA-256…';
+  try {
+    const info = await invoke<{ asset: string; canInstall: boolean }>('update-download');
+    status.textContent = 'Instalador verificado.';
+    if (info.canInstall) {
+      const started = await invoke<boolean>('update-install');
+      if (!started) status.textContent = 'Instalação cancelada; o pacote foi baixado e verificado.';
+    } else {
+      status.textContent = 'Pacote baixado e verificado (instalação automática só no Windows).';
+    }
+  } catch (err) {
+    status.textContent = message(err);
+    button.disabled = false;
+  }
+}
+
+function setSettingsOpen(open: boolean): void {
+  field('settings-overlay').hidden = !open;
+  if (open) field('close-settings').focus();
+  else field('open-settings').focus();
+}
+
 function wire(): void {
   field<HTMLTextAreaElement>('text').addEventListener('input', updateEstimate);
   field('open-texts').addEventListener('click', () => void openTexts());
-  field('clear-queue').addEventListener('click', () => {
-    queue = [];
-    renderQueue();
-    updateEstimate();
+  field('open-settings').addEventListener('click', () => setSettingsOpen(true));
+  field('close-settings').addEventListener('click', () => setSettingsOpen(false));
+  field('settings-overlay').addEventListener('click', (event) => {
+    if (event.target === field('settings-overlay')) setSettingsOpen(false);
   });
-  field('server-refresh').addEventListener('click', () => {
-    void refreshLauncher().catch((err) => setStatus(message(err), true));
-  });
-  field('server-start').addEventListener('click', () => void startServer());
-  field('server-stop').addEventListener('click', () => void stopServer());
+
   field('voice').addEventListener('change', updateVoiceOutroVisibility);
   field('pick-voice').addEventListener('click', async () => {
     try {
       const picked = await invoke<string | null>('choose-file', { kind: 'wav', target: 'voiceOutro' });
       if (picked) {
-        field<HTMLInputElement>('voice-outro').value = picked;
+        field('voice-outro').textContent = picked;
         field<HTMLSelectElement>('voice').value = 'outro';
         updateVoiceOutroVisibility();
       }
@@ -558,56 +887,279 @@ function wire(): void {
       setStatus(message(err), true);
     }
   });
-  document.querySelectorAll<HTMLInputElement>('input[name="after-mode"]').forEach((radio) => {
-    radio.addEventListener('change', updateAfterVisibility);
-  });
-  field<HTMLSelectElement>('after-model').addEventListener('change', updateAfterVisibility);
+
   field('generate').addEventListener('click', () => void runGeneration());
   field('cancel').addEventListener('click', () => {
+    setVoiceStatus('cancelling', 'Cancelando…');
     void invoke('cancel').catch((err) => setStatus(message(err), true));
   });
-  field('save-wav').addEventListener('click', () => {
-    if (currentOut) {
-      const found = results.find((result) => result.out === currentOut);
-      void saveWav(currentOut, found?.name || 'audio');
+  field('save-config').addEventListener('click', () => void saveSettings());
+  field('check-update').addEventListener('click', () => void checkUpdateNow());
+  field('apply-update').addEventListener('click', () => void applyUpdate());
+  field('release-site').addEventListener('click', () => {
+    void invoke('update-open-release').catch((err) => setStatus(message(err), true));
+  });
+  field('update-check').addEventListener('change', async () => {
+    try {
+      await invoke('save-config', { updateCheck: field<HTMLInputElement>('update-check').checked });
+    } catch (err) {
+      setStatus(message(err), true);
     }
   });
-  field('save-config').addEventListener('click', () => void saveSettings());
+
+  document.addEventListener('click', (event) => {
+    const target = event.target as Node;
+    const temaMenu = document.querySelector('.theme-menu');
+    if (temaMenu && !temaMenu.contains(target)) setTemaPanel(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!field('settings-overlay').hidden) setSettingsOpen(false);
+    else if (!field('theme-panel').hidden) setTemaPanel(false);
+  });
 
   bindPick('pick-exe', 'exe', 'exe', 'cfg-exe');
   bindPick('pick-model', 'any', 'model', 'cfg-model');
   bindPick('pick-tokenizer', 'json', 'tokenizer', 'cfg-tokenizer');
-  bindPick('pick-launcher', 'exe', 'launcherExe', 'cfg-launcher');
-  bindPick('pick-token-file', 'any', 'tokenFile', 'cfg-token-file');
+  bindPick('pick-python', 'exe', 'python', 'cfg-python');
 }
 
 window.voz.onProgress((progress) => {
-  const bar = field<HTMLProgressElement>('progress');
-  bar.hidden = false;
-  bar.max = progress.chunks;
-  bar.value = progress.chunk;
-  if (progress.rtf !== null) {
-    lastRtf = progress.rtf;
-    rtfSum += progress.rtf;
-    rtfCount += 1;
+  const wrap = field('progress-wrap');
+  if (progress.phase === 'plan') {
+    setRibbonPlan(progress);
+    return;
   }
+  wrap.hidden = false;
+  if (progress.phase === 'loading') {
+    updateRibbon(progress.doneChunks ?? 0, -1);
+    const label = progress.engineLabel || progress.engine || '';
+    setVoiceStatus('loading', 'Carregando ' + label + '…');
+    field('progress-text').textContent = 'Carregando o modelo ' + label + '…';
+    return;
+  }
+  const total = progress.totalChunks ?? progress.chunks ?? 0;
+  const done = progress.doneChunks ?? 0;
+  const current = progress.currentChunk ?? 0;
+  updateRibbon(done, current - 1);
+  const label = progress.engineLabel || progress.engine || '';
+  const engineIndex = progress.engineIndex ?? 0;
+  const engines = progress.engines ?? 0;
+  setVoiceStatus('generating', 'Gerando: ' + label + ', ' + engineIndex + ' de ' + engines);
   field('progress-text').textContent =
-    'arquivo ' + progress.file + ' de ' + progress.files +
-    ' · trecho ' + progress.chunk + ' de ' + progress.chunks +
-    ' · ' + clock(progress.elapsedSec) +
-    (lastRtf !== null ? ' · RTF ' + lastRtf.toLocaleString('pt-BR') : '');
+    'Gerando com ' + label + ' (' + engineIndex + ' de ' + engines + '), trecho ' +
+    current + ' de ' + total + '; ' + clock(progress.elapsedSec ?? 0);
+});
+
+window.voz.onWarning((text) => showWarning(text));
+
+window.voz.onEngines((engines) => {
+  if (!state) {
+    pendingEngines = engines;
+    return;
+  }
+  state.engines = engines;
+  renderEngines();
+  renderVoices();
+});
+
+window.voz.onResources((resources) => {
+  if (!state) return;
+  state.resources = resources;
+  renderResources();
+});
+
+window.voz.onUpdate((info) => renderUpdate(info));
+
+/** Marca na tela os motores vindos de `--engine`, avisa e destaca os marcados. */
+function applyArgsPayload(payload: {
+  engines: string[] | null;
+  warnings: string[];
+  announcement?: string | null;
+}): void {
+  if (payload.engines) {
+    const chosen = new Set(payload.engines);
+    document.querySelectorAll<HTMLInputElement>('#engines input[data-engine]').forEach((input) => {
+      input.checked = chosen.has(input.dataset.engine!);
+    });
+    renderVoices();
+    highlightEngines(payload.engines);
+    void updateEstimate();
+    void updateResources();
+  }
+  if (payload.warnings.length) {
+    showWarning(payload.warnings.join(' '));
+  } else if (payload.announcement) {
+    showNotice(payload.announcement, 'info', ARGS_NOTICE_MS);
+  }
+}
+
+window.voz.onArgs((payload) => {
+  if (!state) {
+    pendingArgs = payload;
+    return;
+  }
+  applyArgsPayload(payload);
 });
 
 async function init(): Promise<void> {
   wire();
   renderQueue();
+  renderResults();
   updateEstimate();
   try {
     await loadState();
-    setStatus('Pronto.');
+    if (pendingArgs) {
+      applyArgsPayload(pendingArgs);
+      pendingArgs = null;
+    }
+    setVoiceStatus('ready', 'Pronto');
+    startResourceTimer();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !busy) void updateResources();
+    });
+    try {
+      const last = await invoke<{ phase: string; reason?: string } | null>('update-last-install');
+      if (last && last.phase === 'failed') {
+        showWarning('A última atualização falhou' + (last.reason ? ' (' + last.reason + ')' : '') + '.');
+      }
+    } catch {
+      /* sem registro de atualização */
+    }
   } catch (err) {
+    setVoiceStatus('error', 'Erro');
     setStatus(message(err), true);
   }
 }
+
+// --- Tema (Claro / Escuro / Automático) ------------------------------------
+// Padrão da planta (Setor E): botão de ícone redondo no canto direito da barra,
+// com o ícone do tema escolhido; abre um menu com o cabeçalho "Tema" e os três
+// itens (Claro, Escuro, Automático). O item em uso fica destacado, escolher
+// aplica na hora e fecha o menu. A escolha vai para o localStorage na chave
+// `tema` (padrão `sistema`), que acompanha o `prefers-color-scheme` em tempo
+// real pelo próprio CSS (sem `data-theme`, o par claro/escuro da media query vale).
+type Tema = 'claro' | 'escuro' | 'sistema';
+
+interface TemaOpcao {
+  valor: Tema;
+  titulo: string;
+  icone: string;
+}
+
+const TEMA_KEY = 'tema';
+
+const ICONE_SOL =
+  '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+  '<circle cx="12" cy="12" r="4" fill="currentColor"/>' +
+  '<g stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+  '<path d="M12 2v3"/><path d="M12 19v3"/><path d="M2 12h3"/><path d="M19 12h3"/>' +
+  '<path d="M4.9 4.9 7 7"/><path d="M17 17l2.1 2.1"/><path d="M4.9 19.1 7 17"/><path d="M17 7l2.1-2.1"/>' +
+  '</g></svg>';
+
+const ICONE_LUA =
+  '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+  '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="currentColor"/></svg>';
+
+const ICONE_CLARO_ESCURO =
+  '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+  '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>' +
+  '<path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>';
+
+const TEMAS: TemaOpcao[] = [
+  { valor: 'claro', titulo: 'Claro', icone: ICONE_SOL },
+  { valor: 'escuro', titulo: 'Escuro', icone: ICONE_LUA },
+  { valor: 'sistema', titulo: 'Automático (sistema)', icone: ICONE_CLARO_ESCURO },
+];
+
+/** Tema salvo no computador; `sistema` quando ausente ou inválido. */
+function lerTema(): Tema {
+  try {
+    const salvo = localStorage.getItem(TEMA_KEY);
+    if (salvo === 'claro' || salvo === 'escuro' || salvo === 'sistema') return salvo;
+  } catch {
+    /* perfil sem armazenamento */
+  }
+  return 'sistema';
+}
+
+/** `sistema` não escreve `data-theme`: o CSS segue o `prefers-color-scheme`. */
+function aplicarTema(tema: Tema): void {
+  const raiz = document.documentElement;
+  if (tema === 'claro') raiz.dataset.theme = 'light';
+  else if (tema === 'escuro') raiz.dataset.theme = 'dark';
+  else delete raiz.dataset.theme;
+}
+
+function setTemaPanel(open: boolean): void {
+  field('theme-panel').hidden = !open;
+  field('theme-toggle').setAttribute('aria-expanded', String(open));
+}
+
+/** Marca o ícone do botão e o item ativo do menu. */
+function renderTema(tema: Tema): void {
+  const opcao = TEMAS.find((item) => item.valor === tema) ?? TEMAS[2];
+  const botao = field<HTMLButtonElement>('theme-toggle');
+  botao.innerHTML = opcao.icone;
+  for (const item of document.querySelectorAll<HTMLButtonElement>('#theme-panel .theme-item')) {
+    const ativo = item.dataset.theme === tema;
+    item.classList.toggle('active', ativo);
+    item.setAttribute('aria-checked', String(ativo));
+  }
+}
+
+function definirTema(tema: Tema): void {
+  try {
+    localStorage.setItem(TEMA_KEY, tema);
+  } catch {
+    /* perfil sem armazenamento */
+  }
+  aplicarTema(tema);
+  renderTema(tema);
+  setTemaPanel(false);
+}
+
+/** Monta o menu "Tema" com os três itens (ícone, rótulo e marca do ativo). */
+function montarTema(): void {
+  const painel = field('theme-panel');
+  painel.textContent = '';
+  const titulo = document.createElement('p');
+  titulo.className = 'theme-panel-title';
+  titulo.textContent = 'Tema';
+  painel.append(titulo);
+  for (const opcao of TEMAS) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'theme-item';
+    item.dataset.theme = opcao.valor;
+    item.setAttribute('role', 'menuitemradio');
+    item.setAttribute('aria-checked', 'false');
+    const icone = document.createElement('span');
+    icone.className = 'theme-item-icon';
+    icone.innerHTML = opcao.icone;
+    const rotulo = document.createElement('span');
+    rotulo.className = 'theme-item-label';
+    rotulo.textContent = opcao.titulo;
+    const marca = document.createElement('span');
+    marca.className = 'theme-item-check';
+    marca.setAttribute('aria-hidden', 'true');
+    marca.textContent = '✓';
+    item.append(icone, rotulo, marca);
+    item.addEventListener('click', () => definirTema(opcao.valor));
+    painel.append(item);
+  }
+}
+
+function initTema(): void {
+  montarTema();
+  const atual = lerTema();
+  aplicarTema(atual);
+  renderTema(atual);
+  field('theme-toggle').addEventListener('click', () => {
+    setTemaPanel(field('theme-panel').hidden !== false);
+  });
+}
+
+initTema();
 
 void init();

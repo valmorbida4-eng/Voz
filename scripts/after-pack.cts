@@ -1,9 +1,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-module.exports = context => {
+module.exports = (context: { electronPlatformName: string; appOutDir: string }) => {
   if (context.electronPlatformName !== "win32") return;
-  const files = [], folders = [];
+  const files: string[] = [], folders: string[] = [];
   function visit(current) {
     for (const entry of fs.readdirSync(path.join(context.appOutDir, current), {withFileTypes: true})) {
       if (!/^[\w. -]+$/.test(entry.name)) throw new Error("Nome não suportado no manifesto de desinstalação.");

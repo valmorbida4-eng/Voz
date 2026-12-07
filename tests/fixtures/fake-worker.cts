@@ -116,7 +116,7 @@ rl.on('line', (line) => {
           elapsed_sec: (Date.now() - started) / 1000,
         });
       } catch (err) {
-        send({ ok: false, error: String((err && err.message) || err) });
+        send({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
     }, Number(process.env.FAKE_WORKER_SAY_MS || 0));
     return;

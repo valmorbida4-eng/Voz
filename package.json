@@ -1,19 +1,20 @@
 {
   "name": "voz-desktop",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Voz: app de texto para fala (vários motores) ligado ao llama-desktop-launcher.",
   "author": "valmorbida4-eng <279383975+valmorbida4-eng@users.noreply.github.com>",
   "license": "MIT",
   "main": "build/main.js",
   "scripts": {
-    "build": "node scripts/build.js",
-    "icons": "node scripts/make-icon.cjs",
+    "build": "node scripts/build.cts",
+    "icons": "node scripts/make-icon.cts",
     "start": "npm run build && electron .",
-    "test": "npm run build && node --test",
-    "smoke:ui": "npm run build && electron scripts/smoke.cjs",
-    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never && node scripts/checksum.cjs",
-    "dist:linux": "npm run build && electron-builder --linux AppImage deb rpm --publish never && node scripts/checksum.cjs"
+    "typecheck": "tsc -p tsconfig.tools.json",
+    "test": "npm run build && npm run typecheck && node --test",
+    "smoke:ui": "npm run build && electron scripts/smoke.cts",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never && node scripts/checksum.cts",
+    "dist:linux": "npm run build && electron-builder --linux AppImage deb rpm --publish never && node scripts/checksum.cts"
   },
   "devDependencies": {
     "electron": "45.4.1",
@@ -24,7 +25,7 @@
     "appId": "io.github.valmorbida4-eng.voz",
     "productName": "Voz",
     "asar": true,
-    "afterPack": "scripts/after-pack.cjs",
+    "afterPack": "scripts/after-pack.cts",
     "directories": {
       "output": "dist"
     },

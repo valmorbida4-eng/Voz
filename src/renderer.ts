@@ -536,8 +536,9 @@ function resetRibbon(): void {
   ribbonPlan = null;
   const ribbon = field('ribbon');
   ribbon.textContent = '';
-  ribbon.setAttribute('aria-valuemax', '0');
-  ribbon.setAttribute('aria-valuenow', '0');
+  ribbon.removeAttribute('aria-valuemin');
+  ribbon.removeAttribute('aria-valuemax');
+  ribbon.removeAttribute('aria-valuenow');
 }
 
 function setRibbonPlan(plan: ProgressInfo): void {
@@ -556,6 +557,7 @@ function setRibbonPlan(plan: ProgressInfo): void {
       ribbon.append(seg);
     }
   }
+  ribbon.setAttribute('aria-valuemin', '0');
   ribbon.setAttribute('aria-valuemax', String(total));
   ribbon.setAttribute('aria-valuenow', '0');
 }
@@ -852,9 +854,13 @@ async function applyUpdate(): Promise<void> {
 }
 
 function setSettingsOpen(open: boolean): void {
-  field('settings-overlay').hidden = !open;
-  if (open) field('close-settings').focus();
-  else field('open-settings').focus();
+  const dialog = field<HTMLDialogElement>('settings-overlay');
+  if (open) {
+    if (!dialog.open) dialog.showModal();
+    field('close-settings').focus();
+  } else if (dialog.open) {
+    dialog.close();
+  }
 }
 
 function wire(): void {
@@ -862,9 +868,8 @@ function wire(): void {
   field('open-texts').addEventListener('click', () => void openTexts());
   field('open-settings').addEventListener('click', () => setSettingsOpen(true));
   field('close-settings').addEventListener('click', () => setSettingsOpen(false));
-  field('settings-overlay').addEventListener('click', (event) => {
-    if (event.target === field('settings-overlay')) setSettingsOpen(false);
-  });
+  // Esc e clique fora fecham pelo closedby="any"; o foco volta ao ⚙.
+  field('settings-overlay').addEventListener('close', () => field('open-settings').focus());
 
   field('voice').addEventListener('change', updateVoiceOutroVisibility);
   field('pick-voice').addEventListener('click', async () => {
@@ -914,8 +919,10 @@ function wire(): void {
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (!field('settings-overlay').hidden) setSettingsOpen(false);
-    else if (!field('theme-panel').hidden) setTemaPanel(false);
+    if (!field('theme-panel').hidden) {
+      setTemaPanel(false);
+      field('theme-toggle').focus();
+    }
   });
 
   bindPick('pick-exe', 'exe', 'exe', 'cfg-exe');
@@ -1104,7 +1111,7 @@ function renderTema(tema: Tema): void {
   for (const item of document.querySelectorAll<HTMLButtonElement>('#theme-panel .theme-item')) {
     const ativo = item.dataset.theme === tema;
     item.classList.toggle('active', ativo);
-    item.setAttribute('aria-checked', String(ativo));
+    item.setAttribute('aria-pressed', String(ativo));
   }
 }
 
@@ -1132,8 +1139,7 @@ function montarTema(): void {
     item.type = 'button';
     item.className = 'theme-item';
     item.dataset.theme = opcao.valor;
-    item.setAttribute('role', 'menuitemradio');
-    item.setAttribute('aria-checked', 'false');
+    item.setAttribute('aria-pressed', 'false');
     const icone = document.createElement('span');
     icone.className = 'theme-item-icon';
     icone.innerHTML = opcao.icone;

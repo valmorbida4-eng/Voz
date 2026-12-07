@@ -1,97 +1,40 @@
+/* Tokens claro/escuro com light-dark(): o tema vem só do color-scheme.
+   "Automático" segue o Windows; data-theme fixa claro ou escuro.
+   O âmbar (#F2B544) fica só como fundo: Gerar, selo ativo e fita. */
 :root {
-  color-scheme: dark;
-  --bg: #1B2230;
-  --surface: #232C3D;
-  --field: #1B2230;
-  --line: #313D52;
-  --line-soft: #2A3547;
-  --text: #E8E4DA;
-  --muted: #9AA3B5;
+  color-scheme: light dark;
+  --bg: light-dark(#F2F4F7, #1B2230);
+  --surface: light-dark(#FFFFFF, #232C3D);
+  --field: light-dark(#F2F4F7, #1B2230);
+  --line: light-dark(#D9DEE7, #313D52);
+  --line-soft: light-dark(#E6EAF0, #2A3547);
+  --text: light-dark(#1B2230, #E8E4DA);
+  --muted: light-dark(#5B6476, #9AA3B5);
   --accent: #F2B544;
   --accent-text: #1B2230;
-  --error: #E5675A;
-  --secondary: #2C364A;
-  --primary: #2F3A4F;
-  --primary-line: #3A4760;
-  --primary-text: #E8E4DA;
-  --focus: #9AA3B5;
-  --seg-pending: #ffffff1a;
-  --scrim: #0c111ccc;
-  --shadow: #0007;
-  --engine-chatterbox: #F2B544;
-  --engine-higgs: #7FB8E6;
-  --engine-qwen: #B9A3E3;
-  --engine-kokoro: #8CCB9A;
-  --warn: #E8A13B;
-  --warn-bg: #33290F;
-  --warn-text: #F3D9A0;
+  --error: light-dark(#C2412F, #E5675A);
+  --secondary: light-dark(#E4E8EF, #2C364A);
+  --primary: light-dark(#1B2230, #2F3A4F);
+  --primary-line: light-dark(#1B2230, #3A4760);
+  --primary-text: light-dark(#F2F4F7, #E8E4DA);
+  --focus: light-dark(#5B6476, #9AA3B5);
+  --seg-pending: light-dark(#D9DEE7, #ffffff1a);
+  --scrim: light-dark(#1B223099, #0c111ccc);
+  --shadow: light-dark(#1B22301f, #0007);
+  --engine-chatterbox: light-dark(#9A6200, #F2B544);
+  --engine-higgs: light-dark(#1F6FB2, #7FB8E6);
+  --engine-qwen: light-dark(#6D4FB8, #B9A3E3);
+  --engine-kokoro: light-dark(#2F7D4F, #8CCB9A);
+  --warn: light-dark(#A9610A, #E8A13B);
+  --warn-bg: light-dark(#FBF0DC, #33290F);
+  --warn-text: light-dark(#6B3D05, #F3D9A0);
   --radius: 6px;
+  accent-color: var(--primary);
+  scrollbar-color: var(--line) var(--bg);
   font: 15px/1.5 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
 }
-
-/* Tema claro: mesmas variáveis do escuro, com os tons do plano de design.
-   Vale por data-theme="light" (escolha do usuário) ou pelo Windows quando o
-   tema é "Sistema". Uma cor nova precisa do par nos três blocos. O âmbar
-   (#F2B544) fica só como fundo: Gerar, selo ativo e fita. */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #F2F4F7;
-  --surface: #FFFFFF;
-  --field: #F2F4F7;
-  --line: #D9DEE7;
-  --line-soft: #E6EAF0;
-  --text: #1B2230;
-  --muted: #5B6476;
-  --accent: #F2B544;
-  --accent-text: #1B2230;
-  --error: #C2412F;
-  --secondary: #E4E8EF;
-  --primary: #1B2230;
-  --primary-line: #1B2230;
-  --primary-text: #F2F4F7;
-  --focus: #5B6476;
-  --seg-pending: #D9DEE7;
-  --scrim: #1B223099;
-  --shadow: #1B22301f;
-  --engine-chatterbox: #9A6200;
-  --engine-higgs: #1F6FB2;
-  --engine-qwen: #6D4FB8;
-  --engine-kokoro: #2F7D4F;
-  --warn: #A9610A;
-  --warn-bg: #FBF0DC;
-  --warn-text: #6B3D05;
-}
-
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
-    color-scheme: light;
-    --bg: #F2F4F7;
-    --surface: #FFFFFF;
-    --field: #F2F4F7;
-    --line: #D9DEE7;
-    --line-soft: #E6EAF0;
-    --text: #1B2230;
-    --muted: #5B6476;
-    --accent: #F2B544;
-    --accent-text: #1B2230;
-    --error: #C2412F;
-    --secondary: #E4E8EF;
-    --primary: #1B2230;
-    --primary-line: #1B2230;
-    --primary-text: #F2F4F7;
-    --focus: #5B6476;
-    --seg-pending: #D9DEE7;
-    --scrim: #1B223099;
-    --shadow: #1B22301f;
-    --engine-chatterbox: #9A6200;
-    --engine-higgs: #1F6FB2;
-    --engine-qwen: #6D4FB8;
-    --engine-kokoro: #2F7D4F;
-    --warn: #A9610A;
-    --warn-bg: #FBF0DC;
-    --warn-text: #6B3D05;
-  }
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -281,7 +224,7 @@ button:disabled { opacity: .45; cursor: default; }
   border-radius: 999px;
   font-size: 13px;
 }
-.tags li.tag button { padding: 0 4px; border: 0; background: none; color: var(--muted); font-size: 13px; line-height: 1; }
+.tags li.tag button { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); font-size: 15px; line-height: 1; }
 .tags li.tag button:hover { color: var(--error); }
 .tags li.empty { color: var(--muted); font-size: 13px; padding: 4px 0; }
 
@@ -339,14 +282,24 @@ button:disabled { opacity: .45; cursor: default; }
 .result-actions button { padding: 6px 11px; font-size: 13px; }
 
 /* --- Configurações (sobreposição) --------------------------------------- */
-.overlay { position: fixed; inset: 0; z-index: 20; display: flex; justify-content: center; align-items: flex-start; padding: 24px; background: var(--scrim); }
-.overlay-panel { width: 100%; max-width: 720px; max-height: calc(100vh - 48px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 24px 60px var(--shadow); }
+/* <dialog> nativo aberto com showModal(): foco preso, página inerte, Esc e
+   clique fora fecham (closedby="any"). */
+.settings-dialog { width: calc(100% - 48px); max-width: 720px; max-height: calc(100vh - 48px); margin: 24px auto auto; padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 24px 60px var(--shadow); }
+.settings-dialog[open] { display: flex; flex-direction: column; }
+.settings-dialog::backdrop { background: var(--scrim); }
 .overlay-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line-soft); }
 .overlay-head h2 { margin: 0; font-size: 18px; }
 .overlay-body { padding: 8px 20px 20px; overflow-y: auto; }
 .field-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 4px; }
 .field-row input { margin-top: 0; }
 .field { margin-top: 12px; }
+
+/* Alto Contraste do Windows: a fita é só cor de fundo e sumiria. */
+@media (forced-colors: active) {
+  .ribbon .seg { border: 1px solid CanvasText; background: Canvas; }
+  .ribbon .seg.done, .ribbon .seg.active { background: Highlight; border-color: Highlight; }
+  .theme-item.active, .voice-pill[data-state] { border: 1px solid CanvasText; }
+}
 
 @media (max-width: 720px) {
   .topbar { flex-wrap: wrap; }

@@ -40,7 +40,7 @@ header.writeUInt16LE(0, 0); // reservado
 header.writeUInt16LE(1, 2); // tipo 1 = ícone
 header.writeUInt16LE(images.length, 4);
 
-const entries = [];
+const entries: any[] = [];
 let offset = 6 + images.length * 16;
 for (const { size, data } of images) {
   const entry = Buffer.alloc(16);

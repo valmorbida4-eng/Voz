@@ -17,11 +17,11 @@ const { checksum, selectRelease, updateAsset, version } = require('../build/upda
 const SHA = 'a'.repeat(64);
 const assetName = 'Voz-Setup-0.2.0-win-x64.exe';
 
-function release(tag, assets = []) {
+function release(tag, assets: any[] = []) {
   return { tag_name: tag, draft: false, prerelease: false, assets, published_at: '2026-12-06' };
 }
 
-function installer(name = assetName, overrides = {}) {
+function installer(name = assetName, overrides: any = {}) {
   return { name, state: 'uploaded', size: 1_000_000, digest: 'sha256:' + SHA, ...overrides };
 }
 

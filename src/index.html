@@ -10,18 +10,18 @@
 <body>
 <header class="topbar">
   <div class="brand"><img class="brand-logo" src="assets/logo.svg" width="28" height="28" alt=""><span class="brand-name">Voz</span></div>
-  <span id="voice-status" class="pill voice-pill" data-state="ready" role="status" aria-live="polite">Pronto</span>
+  <span id="voice-status" class="pill voice-pill" data-state="ready" role="status">Pronto</span>
   <button id="open-settings" class="icon-button" type="button" aria-label="Abrir configurações" title="Configurações">⚙</button>
   <div class="theme-menu">
-    <button id="theme-toggle" class="theme-button" type="button" title="Tema" aria-label="Tema" aria-haspopup="true" aria-expanded="false" aria-controls="theme-panel">
+    <button id="theme-toggle" class="theme-button" type="button" title="Tema" aria-label="Tema" aria-expanded="false" aria-controls="theme-panel">
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>
     </button>
-    <div id="theme-panel" class="theme-panel" role="menu" aria-label="Tema" hidden></div>
+    <div id="theme-panel" class="theme-panel" role="group" aria-label="Tema" hidden></div>
   </div>
 </header>
 
 <main>
-  <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+  <div id="notice" class="notice" role="status" hidden></div>
 
   <section class="block" aria-labelledby="h-texto">
     <h2 id="h-texto"><span class="step">1</span>Texto</h2>
@@ -31,7 +31,7 @@
       <button id="open-texts" type="button">Abrir arquivos</button>
     </div>
     <ul id="queue" class="tags"></ul>
-    <label class="inline-field">Salvar como<input id="paste-name" value="voz" spellcheck="false">.wav</label>
+    <label class="inline-field">Salvar como<input id="paste-name" value="voz" spellcheck="false" autocomplete="off">.wav</label>
   </section>
 
   <section class="block" aria-labelledby="h-voz">
@@ -42,7 +42,7 @@
     </div>
     <p id="engine-note" class="muted"></p>
     <p id="memory-line" class="muted">Memória: verificando…</p>
-    <div id="resource-band" class="resource-band" role="status" aria-live="polite" hidden>
+    <div id="resource-band" class="resource-band" role="status" hidden>
       <span class="resource-band-icon" aria-hidden="true">⚠</span>
       <span id="resource-band-text"></span>
     </div>
@@ -61,8 +61,8 @@
     </div>
     <label class="check"><input id="regen" type="checkbox">Gerar de novo, sem reaproveitar</label>
     <div id="progress-wrap" class="progress-wrap" hidden>
-      <div id="ribbon" class="ribbon" role="progressbar" aria-label="Progresso da geração" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></div>
-      <p id="progress-text" class="muted" role="status"></p>
+      <div id="ribbon" class="ribbon" role="progressbar" aria-label="Progresso da geração"></div>
+      <p id="progress-text" class="muted"></p>
     </div>
   </section>
 
@@ -72,8 +72,7 @@
   </section>
 </main>
 
-<div id="settings-overlay" class="overlay" hidden>
-  <div class="overlay-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+<dialog id="settings-overlay" class="settings-dialog" closedby="any" aria-labelledby="settings-title">
     <div class="overlay-head">
       <h2 id="settings-title">Configurações</h2>
       <button id="close-settings" type="button">Voltar</button>
@@ -113,8 +112,7 @@
         <button id="save-config" class="primary" type="button">Salvar configurações</button>
       </div>
     </div>
-  </div>
-</div>
+</dialog>
 
 <script src="renderer.js" defer></script>
 </body>

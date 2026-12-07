@@ -75,7 +75,7 @@ test('parseWindowsVram com total conhecido e uso ausente deixa free null', () =>
 });
 
 test('readVram no Windows usa o executor injetado', async () => {
-  const calls = [];
+  const calls: any[] = [];
   const run = async (script) => {
     calls.push(script);
     return '{"total":8589934592,"used":4294967296}';

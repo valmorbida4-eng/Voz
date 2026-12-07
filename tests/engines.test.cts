@@ -108,7 +108,7 @@ test('listVoices usa o fsApi recebido em vez do fs real', () => {
   const padrao = path.join(dir, 'voz-padrao.wav');
   const ana = path.join(extras, 'ref-cv-ana.wav');
   const anaTxt = path.join(extras, 'ref-cv-ana.txt');
-  const calls = [];
+  const calls: any[] = [];
   const fsApi = {
     existsSync(p) {
       calls.push(['exists', p]);

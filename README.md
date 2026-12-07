@@ -33,7 +33,7 @@ dependências npm de produção.
 
 | Sistema | Pacote | Arquitetura |
 | --- | --- | --- |
-| Windows | `Voz-Setup-0.2.0-win-x64.exe` | x64 |
+| Windows | `Voz-Setup-0.2.1-win-x64.exe` | x64 |
 | Linux | AppImage, DEB ou RPM | x64 e ARM64 |
 
 No Windows, abra o instalador e use o menu Iniciar ou o atalho. No Linux,
@@ -108,7 +108,7 @@ release.
 
 ## Desenvolvimento
 
-Use Node.js 22.12 ou superior e npm. As três dependências diretas de
+Use Node.js 22.18 ou superior e npm. Todo o código é TypeScript: o app em `src/*.ts` (compilado para `build/`) e os scripts e testes em `.cts`, que o Node roda direto (remoção de tipos) e o `npm run typecheck` confere. As três dependências diretas de
 desenvolvimento são Electron, TypeScript e electron-builder, com versões
 fixas.
 

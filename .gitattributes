@@ -45,3 +45,4 @@ package-lock.json -diff linguist-generated
 
 # Documentação versionada, excluída da estatística de linguagens do GitHub
 docs/** linguist-documentation=true linguist-detectable=false
+*.cts  text

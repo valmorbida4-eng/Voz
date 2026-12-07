@@ -3,6 +3,17 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [0.2.1] - 2026-12-06
+
+### Corrigido
+- Configurações viram um `<dialog>` nativo: foco preso, página inerte, Esc e clique fora fecham.
+- Fita de progresso só informa valores quando há total; o texto do progresso não é anunciado a cada trecho.
+- Menu de tema com botões `aria-pressed`; tokens de cor com `light-dark()`; `accent-color`, `scrollbar-color` e suporte ao Alto Contraste do Windows.
+- Alvo de 24 px no × da fila e `autocomplete="off"` no nome do arquivo.
+
+### Alterado
+- Scripts e testes em TypeScript (`.cts`) com `npm run typecheck`; requer Node.js 22.18+.
+
 ## [0.2.0] - 2026-12-06
 
 - **Seletor de tema** no padrão da planta: botão de ícone redondo no canto direito

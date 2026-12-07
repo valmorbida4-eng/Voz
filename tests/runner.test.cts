@@ -18,8 +18,8 @@ const {
 } = require('../build/runner');
 const { PyWorker } = require('../build/py_worker');
 
-const higgsFixture = path.join(__dirname, 'fixtures', 'fake-higgs.js');
-const workerFixture = path.join(__dirname, 'fixtures', 'fake-worker.js');
+const higgsFixture = path.join(__dirname, 'fixtures', 'fake-higgs.cts');
+const workerFixture = path.join(__dirname, 'fixtures', 'fake-worker.cts');
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voz-runner-'));
@@ -50,7 +50,7 @@ function makeHiggsSynth(env = {}, onSpawn) {
   });
 }
 
-function makeRunner(dir, options = {}) {
+function makeRunner(dir, options: any = {}) {
   const synth = options.synth || makeHiggsSynth(options.env, options.onSpawn);
   return new Runner({
     synth,
@@ -61,7 +61,7 @@ function makeRunner(dir, options = {}) {
   });
 }
 
-function makeWorker(t, env = {}) {
+function makeWorker(t, env: any = {}) {
   const worker = new PyWorker({
     python: 'python-fake',
     script: 'voz_worker.py',
@@ -94,7 +94,7 @@ function wavInfo(file) {
 test('run gera um WAV por job e reporta progresso', async (t) => {
   const dir = tempDir(t);
   const runner = makeRunner(dir);
-  const progress = [];
+  const progress: any[] = [];
   const jobs = [
     job(dir, 'primeiro', 'Primeiro parágrafo.\n\nSegundo parágrafo.'),
     job(dir, 'segundo', 'Outro texto.'),
@@ -182,7 +182,7 @@ test('PySynth com worker (fake-worker) gera WAV pelo Runner', async (t) => {
   const dir = tempDir(t);
   const worker = makeWorker(t);
   const runner = makeRunner(dir, { synth: new PySynth(worker, 'chatterbox'), engine: 'chatterbox' });
-  const progress = [];
+  const progress: any[] = [];
   const jobs = [job(dir, 'py', 'Olá, gerado pelo worker Python.')];
 
   const results = await runner.run(jobs, (p) => progress.push(p));
@@ -298,12 +298,12 @@ test('progresso traz rtf null para trechos vindos do cache (não contam na médi
   const runner = makeRunner(dir);
   const jobs = [job(dir, 'cache-rtf', 'Trecho que entra no cache.')];
 
-  const first = [];
+  const first: any[] = [];
   await runner.run(jobs, (p) => first.push(p));
   assert.ok(first.length > 0);
   assert.ok(first.every((p) => p.rtf === 1.2), 'trechos gerados reportam o RTF');
 
-  const second = [];
+  const second: any[] = [];
   await runner.run(jobs, (p) => second.push(p));
   assert.ok(second.length > 0);
   assert.ok(second.every((p) => p.rtf === null), 'trechos do cache não reportam RTF');
@@ -388,7 +388,7 @@ test('writeWavNoFollow recusa destino que é link simbólico e não o segue', as
 // --- killChild -------------------------------------------------------------
 
 test('killChild no Windows mata a árvore com taskkill /PID <pid> /T /F, sem shell', () => {
-  const calls = [];
+  const calls: any[] = [];
   const spawnFn = (...args) => {
     calls.push(args);
     return { on() {}, unref() {} };
@@ -404,7 +404,7 @@ test('killChild no Windows mata a árvore com taskkill /PID <pid> /T /F, sem she
 });
 
 test('killChild fora do Windows manda SIGTERM ao próprio filho', () => {
-  const signals = [];
+  const signals: any[] = [];
   const spawnFn = () => { throw new Error('não deve spawnar taskkill fora do Windows'); };
   const child = {
     pid: 4321,

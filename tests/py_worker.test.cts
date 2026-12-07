@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const { PyWorker } = require('../build/py_worker');
 const { readWav } = require('../build/tts');
 
-const fixture = path.join(__dirname, 'fixtures', 'fake-worker.js');
+const fixture = path.join(__dirname, 'fixtures', 'fake-worker.cts');
 const venvPython = 'C:\\tts-teste\\venv\\Scripts\\python.exe';
 const realScript = path.join(__dirname, '..', 'python', 'voz_worker.py');
 
@@ -24,7 +24,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function makeWorker(t, opts = {}) {
+function makeWorker(t, opts: any = {}) {
   let spawns = 0;
   const worker = new PyWorker({
     python: 'python-fake',
@@ -144,7 +144,7 @@ test('eventos do processo antigo são ignorados ao substituí-lo', async (t) => 
   const { EventEmitter } = require('node:events');
   const { PassThrough } = require('node:stream');
 
-  const children = [];
+  const children: any[] = [];
   const spawnFn = () => {
     const child = new EventEmitter();
     child.pid = 4000 + children.length;

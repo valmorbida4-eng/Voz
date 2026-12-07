@@ -19,7 +19,7 @@ app.getAppPath = () => path.join(__dirname, "..");
 // Valor em bytes usado nos avisos de memória simulados (GiB).
 const GIB = 1024 ** 3;
 
-const consoleErrors = [];
+const consoleErrors: any[] = [];
 app.on("web-contents-created", (_event, contents) => {
   contents.on("console-message", event => {
     if (event.level === "error") consoleErrors.push(String(event.message));
@@ -72,16 +72,16 @@ require("../build/main.js");
     assert.ok(await execute("document.querySelector('#memory-line').textContent.startsWith('Memória:')"));
 
     // Tela de configurações: abre por ⚙, mostra os campos e volta.
-    assert.equal(await execute("document.querySelector('#settings-overlay').hidden"), true);
+    assert.equal(await execute("document.querySelector('#settings-overlay').open"), false);
     await execute("document.querySelector('#open-settings').click()");
-    await waitFor("document.querySelector('#settings-overlay').hidden === false");
+    await waitFor("document.querySelector('#settings-overlay').open === true");
     for (const id of ["cfg-exe", "cfg-model", "cfg-tokenizer", "cfg-python", "out-dir"]) {
       assert.equal(await execute(`document.querySelector('#${id}') !== null`), true, `campo ${id}`);
     }
     assert.equal(await execute("document.querySelector('#update-check').checked"), true);
     assert.equal(await execute("document.querySelector('#check-update') !== null && document.querySelector('#release-site') !== null"), true);
     await execute("document.querySelector('#close-settings').click()");
-    await waitFor("document.querySelector('#settings-overlay').hidden === true");
+    await waitFor("document.querySelector('#settings-overlay').open === false");
 
     // Contador, estimativa e limite de 10.000 caracteres.
     await execute(`(() => { const text = document.querySelector('#text');

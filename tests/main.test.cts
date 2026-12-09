@@ -101,16 +101,21 @@ class FakeBrowserWindow {
   options: any;
   webContents: any;
   destroyed: boolean;
+  closeHandlers: any[];
   constructor(options: any) {
     this.options = options;
     this.webContents = new FakeWebContents();
     this.destroyed = false;
+    this.closeHandlers = [];
     mainWindow = this;
   }
   static getAllWindows() {
     return mainWindow ? [mainWindow] : [];
   }
-  on() {}
+  on(event: string, fn: any) {
+    // O main registra 'close' para cancelar e esperar os filhos antes de fechar.
+    if (event === 'close') this.closeHandlers.push(fn);
+  }
   loadFile() {
     return Promise.resolve();
   }
@@ -127,6 +132,8 @@ class FakeBrowserWindow {
   moveTop() {}
   focus() {}
   close() {
+    // Reproduz o Electron: emite 'close' (que o main intercepta) antes de fechar.
+    for (const fn of this.closeHandlers) fn({ preventDefault() {} });
     this.destroyed = true;
   }
   setMinimumSize() {}
@@ -330,4 +337,46 @@ test('ditado iniciado durante o encerramento espera o stop() antes de subir outr
   assert.notStrictEqual(newServer, oldServer);
   assert.strictEqual(newServer.options.device, newDevice);
   assert.strictEqual(oldServer.stopped, 1, 'o servidor antigo precisa ter sido encerrado uma vez');
+});
+
+test('fechar o app com um ditado aguardando o stop() anterior não sobe servidor órfão', async () => {
+  // Garante um servidor aberto e escolhe um device diferente para a troca.
+  const first = await invoke('dictate-transcribe', { wav: new Uint8Array([1]) });
+  assert.strictEqual(first.ok, true);
+  const oldServer = serverInstances[serverInstances.length - 1];
+  assert.strictEqual(oldServer.running, true, 'deve haver um servidor aberto');
+  const newDevice = oldServer.options.device === 'gpu' ? 'cpu' : 'gpu';
+
+  // Segura o encerramento do servidor atual (troca de device).
+  let releaseStop;
+  stopGate = {
+    instance: oldServer,
+    started: false,
+    promise: new Promise((resolve) => { releaseStop = resolve; }),
+  };
+  const saving = invoke('save-config', { whisperDevice: newDevice });
+  await waitFor(() => stopGate.started);
+
+  // Um ditado começa e fica preso esperando o término do servidor antigo.
+  const countBefore = serverInstances.length;
+  const dictating = invoke('dictate-transcribe', { wav: new Uint8Array([1]) });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  // O app fecha enquanto o ditado ainda aguarda: o encerramento começa aqui.
+  mainWindow.close();
+
+  // Libera o stop anterior: a espera termina já durante o fechamento.
+  releaseStop();
+  stopGate = null;
+  await saving;
+
+  // Sem a correção, a espera termina criando outro servidor no meio do
+  // shutdown — um processo órfão. Com a correção, o ditado falha e nada sobe.
+  const done = await dictating;
+  assert.strictEqual(done.ok, false, 'o ditado durante o fechamento deve falhar');
+  assert.strictEqual(
+    serverInstances.length,
+    countBefore,
+    'não pode subir servidor durante o fechamento',
+  );
 });

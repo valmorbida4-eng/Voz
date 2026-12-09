@@ -70,6 +70,12 @@ let whisperServerKey = '';
  */
 let whisperServerClosing: Promise<void> | null = null;
 /**
+ * `true` a partir do início do encerramento do app: nenhuma carga nova do
+ * servidor do Whisper pode começar, senão um ditado que esperava o `stop()`
+ * anterior subiria outro processo órfão no meio do `shutdown`.
+ */
+let shuttingDown = false;
+/**
  * Trava compartilhada de geração/transcrição: vale durante toda a operação,
  * incluindo a carga do motor e o encerramento (quando `runner.busy` é falso).
  */
@@ -452,26 +458,35 @@ function whisperServerKeyOf(): string {
   );
 }
 
+/** Motivo devolvido quando uma carga nova é pedida já durante o fechamento. */
+const WHISPER_SHUTTING_DOWN = 'O Voz está encerrando.';
+
 /**
  * Devolve o servidor do Whisper, criando-o sob demanda. Se algum campo que o
  * define mudou (ex.: trocar GPU↔CPU, outro modelo), encerra o antigo — e AGUARDA
  * o término — antes de o próximo ditado subir com os argumentos novos.
  */
 async function ensureWhisperServer(): Promise<WhisperServer> {
+  // Encerramento do app em curso: não subir nada novo, senão nasce um órfão.
+  if (shuttingDown) throw new Error(WHISPER_SHUTTING_DOWN);
   // Serializa com um encerramento em curso: se um servidor está sendo fechado
   // (troca de GPU↔CPU, saída), espera ele terminar antes de subir outro — dois
   // processos do Whisper não podem coexistir.
   if (whisperServerClosing) await whisperServerClosing;
+  // A espera pode terminar já com o app fechando: confere antes de continuar.
+  if (shuttingDown) throw new Error(WHISPER_SHUTTING_DOWN);
   const key = whisperServerKeyOf();
   let server = whisperServer;
   if (server && whisperServerKey !== key) {
     await closeWhisperServer();
+    if (shuttingDown) throw new Error(WHISPER_SHUTTING_DOWN);
     server = undefined;
   }
   if (!server) {
     // Um encerramento que começou em paralelo (ex.: salvar a troca de device)
     // precisa ter terminado antes de subir o novo.
     if (whisperServerClosing) await whisperServerClosing;
+    if (shuttingDown) throw new Error(WHISPER_SHUTTING_DOWN);
     server = whisperServer;
     if (!server) {
       whisperServerKey = key;
@@ -892,6 +907,9 @@ async function cancelGeneration(): Promise<void> {
 /** Centraliza a saída: cancelar a geração e esperar os filhos, uma vez só. */
 function shutdown(): Promise<void> {
   if (!shutdownPromise) {
+    // Bloqueia novas cargas já aqui (síncrono): um ditado que esperava o stop()
+    // anterior não pode subir outro servidor no meio do fechamento.
+    shuttingDown = true;
     shutdownPromise = (async () => {
       await cancelGeneration();
       await closeWhisperServer();

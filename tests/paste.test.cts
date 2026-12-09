@@ -14,9 +14,47 @@ const {
 } = require('../build/paste');
 
 /**
+ * Marca os itens que vieram de `clipboard.read()`. No Electron 45 `write()`
+ * recusa esses itens ("construct a new ClipboardItem to write"); o dublê
+ * reproduz essa regra para o teste provar que a restauração monta itens novos.
+ */
+const READ_SIDE = Symbol('readSide');
+
+/** Item do lado leitura: só serve como fonte de `getType()`. */
+function readItem(values: Record<string, unknown>) {
+  const types = Object.keys(values);
+  const item = {
+    types,
+    getType: async (type: string) => {
+      if (!(type in values)) throw new Error(`o tipo '${type}' não existe`);
+      return values[type];
+    },
+  };
+  Object.defineProperty(item, READ_SIDE, { value: true });
+  return item;
+}
+
+/** `ClipboardItem` dublê (lado escrita): guarda o mapa formato → conteúdo. */
+class FakeClipboardItem {
+  contents: Record<string, unknown>;
+  constructor(items: Record<string, unknown>) {
+    this.contents = { ...items };
+    Object.defineProperty(this, READ_SIDE, { value: false });
+  }
+  get types(): string[] {
+    return Object.keys(this.contents);
+  }
+  async getType(type: string): Promise<unknown> {
+    if (!(type in this.contents)) throw new Error(`o tipo '${type}' não existe`);
+    return this.contents[type];
+  }
+}
+
+/**
  * Área de transferência falsa (API assíncrona do Electron 45): `read()` devolve
  * os itens (texto/HTML/imagem) e cada escrita é registrada com o instante, para
- * provar o que foi colado e o que foi restaurado.
+ * provar o que foi colado e o que foi restaurado. `write()` recusa itens de
+ * leitura, como o Electron.
  */
 function fakeClipboard(initial: any = {}) {
   const state = {
@@ -33,6 +71,11 @@ function fakeClipboard(initial: any = {}) {
       state.text = text;
     },
     write: async (items: any[]) => {
+      if (items.some((item: any) => item[READ_SIDE])) {
+        throw new TypeError(
+          'clipboard.write cannot accept a ClipboardItem returned from clipboard.read() — construct a new ClipboardItem to write.',
+        );
+      }
       writes.push({ kind: 'write', items, at: Date.now() });
       state.items = items;
     },
@@ -42,9 +85,9 @@ function fakeClipboard(initial: any = {}) {
 /** Itens que representam a área de transferência antes do ditado. */
 function savedItems() {
   return [
-    { types: ['text/plain'], getType: async () => 'antes' },
-    { types: ['text/html'], getType: async () => '<b>antes</b>' },
-    { types: ['image/png'], getType: async () => 'blob-da-imagem' },
+    readItem({ 'text/plain': 'antes' }),
+    readItem({ 'text/html': '<b>antes</b>' }),
+    readItem({ 'image/png': 'blob-da-imagem' }),
   ];
 }
 
@@ -54,6 +97,18 @@ function fakeExecFile(calls: any[], impl?: (file: string, args: string[], option
     calls.push({ file, args, options, at: Date.now() });
     if (impl) return impl(file, args, options);
     return Promise.resolve();
+  };
+}
+
+/** Dependências mínimas de `pasteText` com os dublês deste arquivo. */
+function deps(overrides: any = {}) {
+  return {
+    clipboard: fakeClipboard({ text: 'antes', items: savedItems() }),
+    ClipboardItem: FakeClipboardItem,
+    execFile: fakeExecFile([]),
+    which: () => null,
+    delayMs: 5,
+    ...overrides,
   };
 }
 
@@ -68,13 +123,10 @@ test('Windows cola por powershell -NoProfile e o texto nunca vai na linha de com
     return Promise.resolve();
   });
 
-  const status = await pasteText('texto ditado', {
-    platform: 'win32',
-    clipboard,
-    execFile,
-    which: () => null,
-    delayMs: 30,
-  });
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'win32', clipboard, execFile, delayMs: 30 }),
+  );
 
   assert.strictEqual(status, 'pasted');
   assert.strictEqual(calls.length, 1, 'Windows precisa chamar o powershell uma vez');
@@ -94,11 +146,19 @@ test('Windows cola por powershell -NoProfile e o texto nunca vai na linha de com
   // A área de transferência original (texto, HTML e imagem) volta depois da espera.
   const restored: any = clipboard.writes.find((item: any) => item.kind === 'write');
   assert.ok(restored, 'precisa restaurar a área de transferência depois de colar');
-  assert.strictEqual(restored.items, items, 'restaura os mesmos itens lidos (texto, HTML e imagem de uma vez)');
-  assert.deepStrictEqual(
-    restored.items.map((item: any) => item.types[0]),
-    ['text/plain', 'text/html', 'image/png'],
+  // O Electron recusa itens de leitura em `write()`: a restauração precisa ser
+  // de itens novos (lado escrita), com o mesmo conteúdo.
+  assert.ok(
+    restored.items.every((item: any) => item[READ_SIDE] === false),
+    'a restauração precisa montar ClipboardItems novos, não reusar os itens lidos',
   );
+  assert.deepStrictEqual(
+    restored.items.map((item: any) => item.types),
+    [['text/plain'], ['text/html'], ['image/png']],
+  );
+  assert.strictEqual(await restored.items[0].getType('text/plain'), 'antes');
+  assert.strictEqual(await restored.items[1].getType('text/html'), '<b>antes</b>');
+  assert.strictEqual(await restored.items[2].getType('image/png'), 'blob-da-imagem');
 
   // A restauração só acontece depois da espera de `delayMs` (não antes do Ctrl+V).
   assert.ok(
@@ -107,18 +167,31 @@ test('Windows cola por powershell -NoProfile e o texto nunca vai na linha de com
   );
 });
 
+test('o script do Windows exige que os quatro eventos de SendInput sejam enviados', () => {
+  // O Electron não devolve o retorno do SendInput: o script precisa conferir e
+  // falhar quando o Windows bloqueia a injeção (app elevado). A falha vira
+  // 'copied', sem restaurar a área de transferência.
+  assert.match(
+    WINDOWS_PASTE_SCRIPT,
+    /uint\s+sent\s*=\s*SendInput\(\s*4\s*,/,
+    'precisa guardar o retorno de SendInput',
+  );
+  assert.match(
+    WINDOWS_PASTE_SCRIPT,
+    /if\s*\(\s*sent\s*!=\s*4\s*\)/,
+    'precisa exigir os quatro eventos enviados',
+  );
+});
+
 test('Windows devolve "copied" quando o powershell falha e mantém o texto copiado', async () => {
   const clipboard = fakeClipboard({ text: 'antes', items: savedItems() });
   const calls: any[] = [];
   const execFile = fakeExecFile(calls, () => Promise.reject(new Error('sem powershell')));
 
-  const status = await pasteText('texto ditado', {
-    platform: 'win32',
-    clipboard,
-    execFile,
-    which: () => null,
-    delayMs: 5,
-  });
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'win32', clipboard, execFile, delayMs: 5 }),
+  );
 
   assert.strictEqual(status, 'copied');
   // O texto ditado fica na área de transferência para o usuário colar à mão.
@@ -137,18 +210,17 @@ test('Linux usa wtype quando ele existe', async () => {
   const execFile = fakeExecFile(calls);
   const which = (command: string) => (command === 'wtype' ? '/usr/bin/wtype' : null);
 
-  const status = await pasteText('texto ditado', {
-    platform: 'linux',
-    clipboard,
-    execFile,
-    which,
-    delayMs: 5,
-  });
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'linux', clipboard, execFile, which }),
+  );
 
   assert.strictEqual(status, 'pasted');
   assert.deepStrictEqual(calls.map((call: any) => call.file), ['wtype']);
   assert.deepStrictEqual(calls[0].args, ['-M', 'ctrl', 'v', '-m', 'ctrl']);
-  assert.strictEqual(clipboard.state.items, items, 'restaura depois de colar');
+  const restored: any = clipboard.writes.find((item: any) => item.kind === 'write');
+  assert.ok(restored, 'restaura depois de colar');
+  assert.strictEqual(await restored.items[0].getType('text/plain'), 'antes');
 });
 
 test('Linux cai no xdotool quando não há wtype', async () => {
@@ -157,13 +229,10 @@ test('Linux cai no xdotool quando não há wtype', async () => {
   const execFile = fakeExecFile(calls);
   const which = (command: string) => (command === 'xdotool' ? '/usr/bin/xdotool' : null);
 
-  const status = await pasteText('texto ditado', {
-    platform: 'linux',
-    clipboard,
-    execFile,
-    which,
-    delayMs: 5,
-  });
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'linux', clipboard, execFile, which }),
+  );
 
   assert.strictEqual(status, 'pasted');
   assert.deepStrictEqual(calls.map((call: any) => call.file), ['xdotool']);
@@ -175,13 +244,10 @@ test('Linux sem wtype nem xdotool devolve "copied" sem chamar nada e mantém o t
   const calls: any[] = [];
   const execFile = fakeExecFile(calls);
 
-  const status = await pasteText('texto ditado', {
-    platform: 'linux',
-    clipboard,
-    execFile,
-    which: () => null,
-    delayMs: 5,
-  });
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'linux', clipboard, execFile, which: () => null }),
+  );
 
   assert.strictEqual(status, 'copied');
   assert.deepStrictEqual(calls, [], 'sem ferramenta, nenhum processo é chamado');
@@ -202,14 +268,36 @@ test('Linux prefere wtype ao xdotool quando os dois existem', async () => {
   const execFile = fakeExecFile(calls);
   const which = (command: string) => (command === 'wtype' ? '/usr/bin/wtype' : '/usr/bin/xdotool');
 
-  const status = await pasteText('texto ditado', {
-    platform: 'linux',
-    clipboard,
-    execFile,
-    which,
-    delayMs: 5,
-  });
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'linux', clipboard, execFile, which }),
+  );
 
   assert.strictEqual(status, 'pasted');
   assert.deepStrictEqual(calls.map((call: any) => call.file), ['wtype'], 'wtype tem preferência sobre xdotool');
+});
+
+test('sem itens legíveis, a colagem segue e não tenta restaurar', async () => {
+  // `getType()` que sempre falha: não há o que materializar, mas o Ctrl+V acontece.
+  const clipboard = fakeClipboard({
+    text: 'antes',
+    items: [
+      { types: ['text/plain'], getType: async () => { throw new Error('ilegível'); } },
+    ],
+  });
+  const calls: any[] = [];
+  const execFile = fakeExecFile(calls);
+
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'win32', clipboard, execFile }),
+  );
+
+  assert.strictEqual(status, 'pasted');
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(
+    clipboard.writes.some((item: any) => item.kind === 'write'),
+    false,
+    'sem formatos materializados, não há o que restaurar',
+  );
 });

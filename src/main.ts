@@ -1,4 +1,14 @@
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, screen, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ClipboardItem,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  screen,
+  shell,
+} from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
@@ -1190,8 +1200,9 @@ function dictateState(input: Input): void {
 /**
  * Depois do ditado: cola no app em uso quando o Voz não está em foco e a opção
  * "Colar no app em uso" está ligada; com o Voz em foco, o texto já foi para o
- * bloco Ditado e nada é colado. Erros (com o Voz minimizado) saem na janelinha
- * por 3 s. Devolve o que aconteceu, para a tela decidir o aviso.
+ * bloco Ditado e nada é colado. Erros e avisos do ditado (com o Voz minimizado)
+ * saem na janelinha por 3 s. Devolve o que aconteceu, para a tela decidir o
+ * aviso.
  */
 async function dictateResult(input: Input): Promise<{ status: 'pasted' | 'copied' | 'skipped' }> {
   const error = trimmed(input.error);
@@ -1199,6 +1210,8 @@ async function dictateResult(input: Input): Promise<{ status: 'pasted' | 'copied
     if (miniWanted()) showMiniFor(error, 3000);
     return { status: 'skipped' };
   }
+  const notice = trimmed(input.notice);
+  if (notice && miniWanted()) showMiniFor(notice, 3000);
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text || !config.dictatePaste) return { status: 'skipped' };
   // Voz em foco: o texto já está no bloco Ditado; não colar (anti-objetivo).
@@ -1210,6 +1223,7 @@ async function dictateResult(input: Input): Promise<{ status: 'pasted' | 'copied
     status = await pasteText(text, {
       platform: process.platform,
       clipboard,
+      ClipboardItem,
       execFile: execFileAsync,
       which: whichCommand,
     });

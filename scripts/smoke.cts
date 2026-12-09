@@ -852,6 +852,68 @@ require("../build/main.js");
       "com o Voz em foco, o ditado não cola nem mexe na área de transferência",
     );
 
+    // --- Avisos do ditado na janelinha (Voz minimizado) ---------------------
+    // Minimizado, o selo e a faixa da janela não estão à vista: as falhas
+    // precisam sair na janelinha flutuante por 3 s (fluxo de `dictate-result`).
+    const miniText = async () => {
+      for (const candidate of BrowserWindow.getAllWindows()) {
+        if (candidate === window) continue;
+        try {
+          const text = await candidate.webContents.executeJavaScript(
+            '(() => { const el = document.getElementById("mini-text"); return el ? el.textContent : null; })()',
+          );
+          if (text !== null) return text;
+        } catch { /* janela ainda carregando */ }
+      }
+      return null;
+    };
+    const waitMini = async (expected) => {
+      for (let index = 0; index < 160; index++) {
+        if ((await miniText()) === expected) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail("a janelinha do ditado não mostrou \"" + expected + "\" (viu: " + JSON.stringify(await miniText()) + ")");
+    };
+
+    // Sem ditado, não existe janelinha nenhuma.
+    assert.equal(await miniText(), null, "sem ditado não pode haver janelinha flutuante");
+
+    window.minimize();
+    for (let index = 0; index < 40 && !window.isMinimized(); index++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(window.isMinimized(), true, "a janela precisa minimizar para testar a janelinha");
+
+    // Falha ao abrir o microfone: "Microfone indisponível" na janelinha.
+    await execute(`(() => {
+      dictateGetUserMedia = async () => { throw new Error('negado'); };
+      return true;
+    })()`);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitMini("Microfone indisponível");
+
+    // Texto vazio: "Não ouvi nada" na janelinha, em vez de sumir em silêncio.
+    await execute(`(() => {
+      dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(0), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') return { text: '', elapsedSec: 0.3 };
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitMini("Não ouvi nada");
+    await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'");
+
+    window.restore();
+
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
     console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (ditado, fila, progresso, resultado e atalho), atalho global e colar e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
     app.exit(0);

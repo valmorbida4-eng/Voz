@@ -7,8 +7,18 @@ import type { ExecFileOptions } from 'child_process';
  */
 export interface ClipboardItemLike {
   readonly types: string[];
-  getType?(type: string): Promise<unknown>;
+  getType(type: string): Promise<unknown>;
 }
+
+/** Formatos que o construtor de `ClipboardItem` do Electron aceita. */
+export type ClipboardPayload = string | Blob | { title: string; url: string } | Promise<string | Blob>;
+
+/**
+ * Construtor de `ClipboardItem` (o do Electron; injetável nos testes). O Electron
+ * 45 recusa em `write()` um item devolvido por `read()`: é preciso materializar
+ * cada formato e montar um item novo antes de reescrever.
+ */
+export type ClipboardItemCtor = new (items: Record<string, ClipboardPayload>) => ClipboardItemLike;
 
 /**
  * Subconjunto do `clipboard` do Electron usado por `pasteText`. No Electron 45 a
@@ -33,6 +43,8 @@ export interface PasteDeps {
   platform: string;
   /** Área de transferência do Electron (ou dublê). */
   clipboard: ClipboardLike;
+  /** Construtor de `ClipboardItem` do Electron, para reescrever os itens lidos. */
+  ClipboardItem: ClipboardItemCtor;
   /** Executa um processo sem shell (o texto nunca vai na linha de comando). */
   execFile: ExecFileFn;
   /** Localiza uma ferramenta no PATH (Linux); devolve `null` quando ausente. */
@@ -92,7 +104,13 @@ public static class VozPaste
             inputs[i].u.ki.time = 0;
             inputs[i].u.ki.dwExtraInfo = IntPtr.Zero;
         }
-        SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
+        uint sent = SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
+        if (sent != 4)
+        {
+            throw new System.ComponentModel.Win32Exception(
+                Marshal.GetLastWin32Error(),
+                "SendInput nao enviou os quatro eventos do Ctrl+V (app elevado?)");
+        }
     }
 }
 '@
@@ -114,21 +132,51 @@ function linuxTool(
 }
 
 /**
+ * Materializa o conteúdo dos itens lidos em `ClipboardItem` novos. O Electron 45
+ * recusa em `write()` um item devolvido por `read()`; copiar cada formato por
+ * `getType()` (antes de sobrescrever, enquanto o conteúdo original ainda vale) e
+ * montar itens novos é o que permite restaurar o que havia. Um formato ilegível
+ * é ignorado, mas os demais seguem.
+ */
+async function materializeItems(
+  items: ClipboardItemLike[],
+  ClipboardItem: ClipboardItemCtor,
+): Promise<ClipboardItemLike[]> {
+  const restored: ClipboardItemLike[] = [];
+  for (const item of items) {
+    const record: Record<string, ClipboardPayload> = {};
+    let hasFormat = false;
+    for (const type of item.types) {
+      try {
+        record[type] = (await item.getType(type)) as ClipboardPayload;
+        hasFormat = true;
+      } catch {
+        /* formato ilegível: ignora */
+      }
+    }
+    if (hasFormat) restored.push(new ClipboardItem(record));
+  }
+  return restored;
+}
+
+/**
  * Cola o texto ditado no app em foco: guarda a área de transferência atual
  * (texto, HTML e imagem vêm juntos nos itens do `read()`), escreve o texto, envia
  * Ctrl+V pelo app em foco e restaura o que havia depois de `delayMs`. Devolve
  * `'pasted'` quando o Ctrl+V foi enviado e `'copied'` quando não deu para colar
  * — aí o texto fica na área de transferência para o usuário colar à mão (Windows
- * sem PowerShell, Linux sem `wtype`/`xdotool`, ou falha do próprio processo).
+ * sem PowerShell, Linux sem `wtype`/`xdotool`, falha do próprio processo ou
+ * `SendInput` bloqueado por um app elevado).
  */
 export async function pasteText(text: string, deps: PasteDeps): Promise<'pasted' | 'copied'> {
-  const { clipboard, execFile, which, platform } = deps;
+  const { clipboard, execFile, which, platform, ClipboardItem } = deps;
   const delayMs = deps.delayMs ?? PASTE_RESTORE_MS;
 
   // Sem os itens originais, nada a restaurar — mas a colagem ainda acontece.
   let saved: ClipboardItemLike[] = [];
   try {
-    saved = await clipboard.read();
+    // Materializa antes de escrever: depois do `writeText` o conteúdo lido já não vale.
+    saved = await materializeItems(await clipboard.read(), ClipboardItem);
   } catch {
     saved = [];
   }

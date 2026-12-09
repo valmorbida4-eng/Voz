@@ -1164,6 +1164,8 @@ async function startDictation(): Promise<void> {
     if (token !== dictateStartToken) return; // início cancelado: ignora a falha
     releaseDictateStart();
     setStatus('Microfone indisponível', true);
+    // Minimizado, a faixa da janela não aparece: o principal mostra na janelinha.
+    await notifyDictateResult({ notice: 'Microfone indisponível' });
     return;
   }
   // Revalida ao receber o microfone: o início pode ter sido cancelado (segunda
@@ -1179,6 +1181,7 @@ async function startDictation(): Promise<void> {
     stream.getTracks().forEach((track) => track.stop());
     releaseDictateStart();
     setStatus('Microfone indisponível', true);
+    await notifyDictateResult({ notice: 'Microfone indisponível' });
     return;
   }
   dictateStarting = false;
@@ -1197,10 +1200,15 @@ async function startDictation(): Promise<void> {
 
 /**
  * Avisa o principal do texto ditado: ele decide colar no app em uso (quando o
- * Voz não está em foco e a opção está ligada). Guarda o que aconteceu e, quando
- * não deu para colar, avisa "Texto copiado; cole com Ctrl+V".
+ * Voz não está em foco e a opção está ligada) e mostra, com o Voz minimizado,
+ * erros e avisos na janelinha flutuante por 3 s. Guarda o que aconteceu e,
+ * quando não deu para colar, avisa "Texto copiado; cole com Ctrl+V".
  */
-async function notifyDictateResult(payload: { text?: string; error?: string }): Promise<void> {
+async function notifyDictateResult(payload: {
+  text?: string;
+  error?: string;
+  notice?: string;
+}): Promise<void> {
   try {
     const result = await invoke<{ status: 'pasted' | 'copied' | 'skipped' }>(
       'dictate-result',
@@ -1240,7 +1248,13 @@ async function stopDictation(): Promise<void> {
     const text = (result.text || '').trim();
     field<HTMLTextAreaElement>('dictate-text').value = text;
     if (text) setStatus('Ditado concluído em ' + clock(result.elapsedSec) + '.');
-    else setStatus('Não ouvi nada');
+    else {
+      // Sem texto não há o que colar, mas o principal precisa mostrar "Não ouvi
+      // nada" na janelinha quando o Voz está minimizado.
+      setStatus('Não ouvi nada');
+      await notifyDictateResult({ notice: 'Não ouvi nada' });
+      return;
+    }
     // Cola no app em uso quando o Voz não está em foco; com o Voz em foco, o
     // texto fica só no bloco Ditado.
     await notifyDictateResult({ text });

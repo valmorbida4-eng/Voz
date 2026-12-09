@@ -1,7 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, screen, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { defaultPaths, estimate, MAX_CHARS, splitText, type DefaultPaths } from './tts';
 import {
   HiggsSynth,
@@ -28,6 +28,7 @@ import {
 import { parseArgs, type ParsedArgs } from './args';
 import { whisperUnavailableReason } from './whisper';
 import { WhisperServer } from './whisper-server';
+import { pasteText, type ExecFileFn } from './paste';
 import {
   applyCommon,
   defaultConfig,
@@ -92,6 +93,21 @@ let currentUpdate: Update | undefined;
 let verifiedAsset: { path: string; version: string; digest: string } | undefined;
 /** Caminho do `ffmpeg` no PATH, resolvido uma única vez (`null` = ausente). */
 let ffmpegPath: string | null | undefined;
+
+/** Janelinha flutuante do ditado (sem foco) quando o Voz está minimizado. */
+let miniWin: BrowserWindow | undefined;
+/** Relógio da janelinha ("● Gravando 0:07"). */
+let miniTimer: NodeJS.Timeout | undefined;
+/** Some com a janelinha depois de um erro (3 s). */
+let miniErrorTimer: NodeJS.Timeout | undefined;
+/** Texto atual da janelinha, reaplicado quando a página termina de carregar. */
+let miniText = '';
+/** Início da gravação, para o relógio da janelinha. */
+let miniStartedAt = 0;
+/** `true` se o atalho global configurado está registrado. */
+let dictateShortcutRegistered = false;
+/** Accelerator registrado, para não mexer no registro à toa. */
+let registeredShortcut = '';
 
 interface EngineInfo {
   id: EngineId;
@@ -544,15 +560,24 @@ async function appState() {
     platform: process.platform,
     maxChars: MAX_CHARS,
     whisper: { available: whisperReason === null, reason: whisperReason },
+    dictate: {
+      shortcut: config.dictateShortcut,
+      registered: dictateShortcutRegistered,
+      paste: config.dictatePaste,
+      warning: shortcutWarning(config.dictateShortcut, dictateShortcutRegistered),
+    },
   };
 }
 
 /** `save-config` só aceita campos comuns; caminhos são ignorados. */
 async function saveConfig(input: Input): Promise<Config> {
   const before = whisperServerKeyOf();
+  const beforeShortcut = config.dictateShortcut;
   config = applyCommon(config, input);
   persistConfig();
   ensureProbe();
+  // Trocar o atalho do ditado re-registra o global (e avisa se estiver em uso).
+  if (config.dictateShortcut !== beforeShortcut) applyDictateShortcut();
   // Trocar idioma/device (ou qualquer campo do servidor) com o servidor aberto
   // encerra o antigo e AGUARDA o término, em vez de deixá-lo segurando a VRAM.
   await closeWhisperServerIfChanged(before);
@@ -913,6 +938,7 @@ function shutdown(): Promise<void> {
     shutdownPromise = (async () => {
       await cancelGeneration();
       await closeWhisperServer();
+      disposeDictate();
     })();
   }
   return shutdownPromise;
@@ -960,6 +986,266 @@ function openOutDir(input: Input): void {
   if (config.outDir) void shell.openPath(config.outDir);
 }
 
+// --- Ditado: atalho global, janelinha e colar -------------------------------
+
+/** Corpo da janelinha flutuante do ditado (só o texto; sem interação). */
+const MINI_HTML =
+  '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><style>' +
+  'html,body{margin:0;height:100%;overflow:hidden}' +
+  'body{display:flex;align-items:center;justify-content:center;background:#1B2230;' +
+  'color:#E7ECF3;font:13px system-ui,sans-serif;padding:0 12px;box-sizing:border-box}' +
+  '#mini-text{text-align:center;line-height:1.35}' +
+  '</style></head><body><div id="mini-text"></div></body></html>';
+
+/** Localiza um comando no PATH (`where` no Windows, `which` nos demais). */
+function whichCommand(command: string): string | null {
+  const cmd = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    const out = execFileSync(cmd, [command], { encoding: 'utf8', windowsHide: true });
+    return out.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** `execFile` promissificado, sem shell (o texto nunca vai na linha de comando). */
+const execFileAsync: ExecFileFn = (file, args, options) =>
+  new Promise((resolve, reject) => {
+    execFile(file, args, options ?? {}, (err) => (err ? reject(err) : resolve()));
+  });
+
+/** Nome humano do atalho ("Control+Alt+Space" → "Ctrl+Alt+Espaço"). */
+function humanShortcut(accelerator: string): string {
+  const names: Record<string, string> = {
+    Control: 'Ctrl',
+    Ctrl: 'Ctrl',
+    Command: 'Super',
+    Cmd: 'Super',
+    Meta: 'Super',
+    Super: 'Super',
+    Space: 'Espaço',
+    Spacebar: 'Espaço',
+  };
+  return accelerator
+    .split('+')
+    .map((part) => names[part.trim()] ?? part.trim())
+    .join('+');
+}
+
+/** Aviso curto quando o atalho está em uso (ou `null` quando registrado). */
+function shortcutWarning(accelerator: string, registered: boolean): string | null {
+  if (registered || !accelerator) return null;
+  return `O atalho ${humanShortcut(accelerator)} está em uso por outro programa. Use o botão Gravar.`;
+}
+
+/**
+ * (Re)registra o atalho global do ditado conforme o config. Se o atalho já
+ * estiver em uso por outro programa, avisa nas Configurações (evento
+ * `dictate-shortcut`) e o ditado continua pelo botão.
+ */
+function applyDictateShortcut(): void {
+  if (registeredShortcut && globalShortcut) {
+    try {
+      globalShortcut.unregister(registeredShortcut);
+    } catch {
+      /* já liberado */
+    }
+  }
+  const accelerator = config.dictateShortcut;
+  registeredShortcut = accelerator;
+  let registered = false;
+  if (accelerator && globalShortcut) {
+    try {
+      registered = globalShortcut.register(accelerator, () => send('dictate-toggle', null));
+    } catch {
+      registered = false;
+    }
+  }
+  dictateShortcutRegistered = registered;
+  const warning = shortcutWarning(accelerator, registered);
+  send('dictate-shortcut', { accelerator, registered, warning });
+  if (warning) send('warning', warning);
+}
+
+/** Cria (uma vez) a janelinha flutuante do ditado, sem foco e sem barra. */
+function ensureMiniWindow(): BrowserWindow {
+  if (miniWin && !miniWin.isDestroyed()) return miniWin;
+  miniWin = new BrowserWindow({
+    width: 340,
+    height: 76,
+    show: false,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: false,
+    alwaysOnTop: true,
+    backgroundColor: '#1B2230',
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  miniWin.setAlwaysOnTop(true, 'screen-saver');
+  // A janelinha nunca recebe cliques: é só um aviso.
+  miniWin.setIgnoreMouseEvents(true);
+  miniWin.on('closed', () => {
+    miniWin = undefined;
+  });
+  void miniWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(MINI_HTML));
+  return miniWin;
+}
+
+/** Posiciona a janelinha no canto inferior direito da área útil da tela. */
+function positionMini(window: BrowserWindow): void {
+  const area = screen.getPrimaryDisplay().workArea;
+  const bounds = window.getBounds();
+  window.setPosition(
+    area.x + area.width - bounds.width - 16,
+    area.y + area.height - bounds.height - 16,
+  );
+}
+
+/** Mostra a janelinha com o texto indicado (sem roubar o foco). */
+function showMini(text: string): void {
+  const window = ensureMiniWindow();
+  miniText = text;
+  const apply = (): void => {
+    void window.webContents
+      .executeJavaScript(
+        'document.getElementById("mini-text").textContent = ' + JSON.stringify(miniText),
+      )
+      .catch(() => undefined);
+  };
+  if (window.webContents.isLoading()) window.webContents.once('did-finish-load', apply);
+  else apply();
+  positionMini(window);
+  window.setAlwaysOnTop(true, 'screen-saver');
+  if (!window.isVisible()) window.showInactive();
+}
+
+/** Esconde a janelinha do ditado. */
+function hideMini(): void {
+  if (miniWin && !miniWin.isDestroyed() && miniWin.isVisible()) miniWin.hide();
+}
+
+/**
+ * `true` quando a janelinha do ditado deve aparecer: só com o Voz minimizado
+ * (aí o botão e o selo da janela não estão à vista). Sem Electron real (testes
+ * de unidade), nada aparece.
+ */
+function miniWanted(): boolean {
+  return Boolean(
+    win && !win.isDestroyed() && typeof win.isMinimized === 'function' && win.isMinimized(),
+  );
+}
+
+/** Mostra a janelinha por alguns segundos (usada para erros e avisos). */
+function showMiniFor(text: string, ms: number): void {
+  showMini(text);
+  if (miniErrorTimer) clearTimeout(miniErrorTimer);
+  miniErrorTimer = setTimeout(() => {
+    miniErrorTimer = undefined;
+    hideMini();
+  }, ms);
+  miniErrorTimer.unref?.();
+}
+
+/** Atualiza o relógio da janelinha enquanto a gravação está ativa. */
+function updateMiniDictation(): void {
+  if (!miniWanted()) {
+    hideMini();
+    return;
+  }
+  const elapsed = Math.max(0, Math.floor((Date.now() - miniStartedAt) / 1000));
+  const minutes = Math.floor(elapsed / 60);
+  const seconds = elapsed % 60;
+  showMini(
+    '● Gravando ' + minutes + ':' + String(seconds).padStart(2, '0') + ' — ' +
+      humanShortcut(config.dictateShortcut) + ' para parar',
+  );
+}
+
+/** Liga/desliga a janelinha conforme o renderizador começa ou para o ditado. */
+function dictateState(input: Input): void {
+  const active = input.active === true;
+  if (miniErrorTimer) {
+    clearTimeout(miniErrorTimer);
+    miniErrorTimer = undefined;
+  }
+  if (miniTimer) {
+    clearInterval(miniTimer);
+    miniTimer = undefined;
+  }
+  if (!active) {
+    hideMini();
+    return;
+  }
+  miniStartedAt = Date.now();
+  updateMiniDictation();
+  miniTimer = setInterval(updateMiniDictation, 1000);
+  miniTimer.unref?.();
+}
+
+/**
+ * Depois do ditado: cola no app em uso quando o Voz não está em foco e a opção
+ * "Colar no app em uso" está ligada; com o Voz em foco, o texto já foi para o
+ * bloco Ditado e nada é colado. Erros (com o Voz minimizado) saem na janelinha
+ * por 3 s. Devolve o que aconteceu, para a tela decidir o aviso.
+ */
+async function dictateResult(input: Input): Promise<{ status: 'pasted' | 'copied' | 'skipped' }> {
+  const error = trimmed(input.error);
+  if (error) {
+    if (miniWanted()) showMiniFor(error, 3000);
+    return { status: 'skipped' };
+  }
+  const text = typeof input.text === 'string' ? input.text.trim() : '';
+  if (!text || !config.dictatePaste) return { status: 'skipped' };
+  // Voz em foco: o texto já está no bloco Ditado; não colar (anti-objetivo).
+  if (win && !win.isDestroyed() && typeof win.isFocused === 'function' && win.isFocused()) {
+    return { status: 'skipped' };
+  }
+  let status: 'pasted' | 'copied';
+  try {
+    status = await pasteText(text, {
+      platform: process.platform,
+      clipboard,
+      execFile: execFileAsync,
+      which: whichCommand,
+    });
+  } catch (err) {
+    if (miniWanted()) showMiniFor('Não foi possível colar o texto.', 3000);
+    send('warning', 'Não foi possível colar o texto: ' + message(err));
+    return { status: 'skipped' };
+  }
+  if (status === 'copied' && miniWanted()) {
+    showMiniFor('Texto copiado; cole com Ctrl+V', 3000);
+  }
+  return { status };
+}
+
+/** Encerra o atalho global e a janelinha (ao sair do Voz). */
+function disposeDictate(): void {
+  if (miniTimer) {
+    clearInterval(miniTimer);
+    miniTimer = undefined;
+  }
+  if (miniErrorTimer) {
+    clearTimeout(miniErrorTimer);
+    miniErrorTimer = undefined;
+  }
+  if (miniWin && !miniWin.isDestroyed()) miniWin.destroy();
+  miniWin = undefined;
+  if (globalShortcut) {
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      /* já liberado */
+    }
+  }
+  registeredShortcut = '';
+}
+
 function handlers(): Record<string, (input: Input) => unknown> {
   return {
     state: () => appState(),
@@ -988,6 +1274,8 @@ function handlers(): Record<string, (input: Input) => unknown> {
     transcribe: (input) => transcribe(input),
     'transcribe-cancel': () => transcribeCancel(),
     'dictate-transcribe': (input) => dictateTranscribe(input),
+    'dictate-state': (input) => dictateState(input),
+    'dictate-result': (input) => dictateResult(input),
     'read-audio': (input) => readAudio(input),
     'save-wav': (input) => saveWav(input),
     'open-out-dir': (input) => openOutDir(input),
@@ -1253,6 +1541,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     registerHandlers();
     await createWindow();
+    applyDictateShortcut();
     ensureProbe();
     scheduleUpdates();
     void applyArgs(parseArgs(process.argv));

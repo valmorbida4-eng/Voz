@@ -32,6 +32,10 @@ export interface Config {
   whisperSrt: boolean;
   /** Onde o Whisper roda: GPU (padrão) ou CPU. */
   whisperDevice: WhisperDevice;
+  /** Atalho global que inicia/para o ditado (accelerator do Electron). */
+  dictateShortcut: string;
+  /** Cola o texto ditado no app em uso quando o Voz não está em foco. */
+  dictatePaste: boolean;
 }
 
 /**
@@ -78,6 +82,19 @@ export function readWhisperDevice(raw: unknown): WhisperDevice | undefined {
   const value = trimmed(raw);
   if (value === 'gpu' || value === 'cpu') return value;
   return undefined;
+}
+
+/**
+ * Atalho do ditado aceitável: um accelerator do Electron com pelo menos um
+ * modificador (senão o Voz capturaria a digitação comum, ex.: uma tecla "A").
+ * Outra coisa é ignorada e vale o padrão.
+ */
+const DICTATE_SHORTCUT = /^(?=.*(?:Control|Ctrl|Alt|Shift|Super|Command|Cmd|AltGr))[A-Za-z0-9+]{2,48}$/;
+
+export function readDictateShortcut(raw: unknown): string | undefined {
+  const value = trimmed(raw);
+  if (!value || !DICTATE_SHORTCUT.test(value)) return undefined;
+  return value;
 }
 
 /** Lista de motores aceitável: só ids conhecidos, sem repetição. */
@@ -134,6 +151,8 @@ export function defaultConfig(
     whisperLang: 'pt',
     whisperSrt: true,
     whisperDevice: 'gpu',
+    dictateShortcut: 'Control+Alt+Space',
+    dictatePaste: true,
   };
 }
 
@@ -174,6 +193,11 @@ export function loadConfig(base: Config, raw: unknown): Config {
   const whisperDevice = readWhisperDevice(input.whisperDevice);
   if (whisperDevice) cfg.whisperDevice = whisperDevice;
 
+  const dictateShortcut = readDictateShortcut(input.dictateShortcut);
+  if (dictateShortcut) cfg.dictateShortcut = dictateShortcut;
+
+  if (typeof input.dictatePaste === 'boolean') cfg.dictatePaste = input.dictatePaste;
+
   return cfg;
 }
 
@@ -202,6 +226,11 @@ export function applyCommon(base: Config, raw: unknown): Config {
 
   const whisperDevice = readWhisperDevice(input.whisperDevice);
   if (whisperDevice) cfg.whisperDevice = whisperDevice;
+
+  const dictateShortcut = readDictateShortcut(input.dictateShortcut);
+  if (dictateShortcut) cfg.dictateShortcut = dictateShortcut;
+
+  if (typeof input.dictatePaste === 'boolean') cfg.dictatePaste = input.dictatePaste;
 
   return cfg;
 }

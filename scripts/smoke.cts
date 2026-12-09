@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {app, BrowserWindow, clipboard, dialog} = require("electron");
+const {app, BrowserWindow, clipboard, dialog, globalShortcut} = require("electron");
 
 // Perfil isolado: nada do perfil real do usuário é lido ou gravado.
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "voz-smoke-"));
@@ -595,6 +595,11 @@ require("../build/main.js");
     // --- Ditado -------------------------------------------------------------
     // Microfone simulado: Gravar vira Parar com relógio; ao parar, o WAV 16 kHz
     // vai por `dictate-transcribe` e o texto aparece no bloco Ditado.
+    // Mantém o Voz em foco: com a janela em foco, o ditado não cola em outro app.
+    window.focus();
+    for (let index = 0; index < 40 && !window.isFocused(); index++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
     await execute(`(() => {
       window.__dictateCalls = [];
       dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
@@ -772,8 +777,83 @@ require("../build/main.js");
     await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'");
     assert.equal(await execute("document.querySelector('#generate').disabled"), false, "concluir o ditado precisa liberar o gerar");
 
+    // --- Atalho global, janelinha e colar (Task 3) --------------------------
+    // O atalho configurado (padrão Ctrl+Alt+Espaço) veio para o estado e o
+    // registro do principal bate com o que o Electron reporta.
+    assert.equal(await execute("state.dictate.shortcut"), "Control+Alt+Space");
+    assert.equal(await execute("state.dictate.paste"), true);
+    assert.equal(
+      await execute("state.dictate.registered"),
+      globalShortcut.isRegistered("Control+Alt+Space"),
+      "o estado precisa refletir o registro real do atalho",
+    );
+
+    // Configurações › Transcrição: campo do atalho (padrão) e opção de colar.
+    await execute("document.querySelector('#open-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').open === true");
+    assert.equal(await execute("document.querySelector('#dictate-shortcut').value"), "Control+Alt+Space");
+    assert.equal(await execute("document.querySelector('#dictate-paste').checked"), true);
+
+    // Atalho em uso por outro programa: aviso nas Configurações (evento do main).
+    window.webContents.send("dictate-shortcut", {
+      accelerator: "Control+Alt+Space",
+      registered: false,
+      warning: "O atalho Ctrl+Alt+Espaço está em uso por outro programa. Use o botão Gravar.",
+    });
+    await waitFor("document.querySelector('#dictate-shortcut-note').hidden === false");
+    assert.ok(await execute("document.querySelector('#dictate-shortcut-note').textContent.includes('em uso')"));
+    // Registrado de novo: o aviso some.
+    window.webContents.send("dictate-shortcut", { accelerator: "Control+Alt+Space", registered: true, warning: null });
+    await waitFor("document.querySelector('#dictate-shortcut-note').hidden === true");
+    assert.equal(await execute("document.querySelector('#dictate-shortcut-note').textContent"), "");
+
+    // Salvar grava o atalho e a opção de colar no config.json.
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor("document.querySelector('#notice').textContent === 'Configurações salvas.'");
+    await execute("document.querySelector('#close-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').open === false");
+    const dictateConfig = JSON.parse(fs.readFileSync(path.join(directory, "userData", "config.json"), "utf8"));
+    assert.equal(dictateConfig.dictateShortcut, "Control+Alt+Space", "o atalho precisa ser gravado");
+    assert.equal(dictateConfig.dictatePaste, true, "a opção de colar precisa ser gravada");
+
+    // Voz em foco: ditar pelo botão transcreve para o bloco e NÃO cola nada —
+    // a área de transferência fica intacta.
+    window.focus();
+    for (let index = 0; index < 40 && !window.isFocused(); index++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    const clipboardSentinel = "sentinela-" + Date.now();
+    await clipboard.writeText(clipboardSentinel);
+    await execute(`(() => {
+      lastDictatePaste = null;
+      dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(16000), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') return { text: 'texto focado', elapsedSec: 1 };
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-text').value === 'texto focado'");
+    await waitFor("lastDictatePaste === 'skipped'");
+    assert.equal(await execute("document.querySelector('#dictate-text').value"), "texto focado");
+    assert.equal(
+      await clipboard.readText(),
+      clipboardSentinel,
+      "com o Voz em foco, o ditado não cola nem mexe na área de transferência",
+    );
+
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
-    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (ditado, fila, progresso, resultado e atalho) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
+    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (ditado, fila, progresso, resultado e atalho), atalho global e colar e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
     app.exit(0);
   } catch (error) {
     console.error(error);

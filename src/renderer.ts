@@ -72,6 +72,8 @@ interface AppConfig {
   whisperLang: 'pt' | 'auto';
   whisperSrt: boolean;
   whisperDevice: 'gpu' | 'cpu';
+  dictateShortcut: string;
+  dictatePaste: boolean;
 }
 
 interface AppDefaults {
@@ -93,6 +95,8 @@ interface AppState {
   maxChars: number;
   /** Disponibilidade do motor de transcrição, avaliada no processo principal. */
   whisper: { available: boolean; reason: string | null };
+  /** Estado do atalho global do ditado e da opção de colar. */
+  dictate: { shortcut: string; registered: boolean; paste: boolean; warning: string | null };
 }
 
 interface RunnerResult {
@@ -153,6 +157,9 @@ interface VozApi {
   onProgress(listener: (progress: ProgressInfo) => void): void;
   onTranscribeProgress(listener: (progress: TranscribeProgressInfo) => void): void;
   onDictateToggle(listener: () => void): void;
+  onDictateShortcut(
+    listener: (info: { accelerator: string; registered: boolean; warning: string | null }) => void,
+  ): void;
   onWarning(listener: (text: string) => void): void;
   onEngines(listener: (engines: EngineInfo[]) => void): void;
   onResources(listener: (resources: ResourceState) => void): void;
@@ -191,6 +198,9 @@ let transcribing = false;
 
 /** Há uma gravação de ditado em andamento. */
 let dictating = false;
+
+/** Resultado da última colagem do ditado ('pasted' | 'copied' | 'skipped'). */
+let lastDictatePaste: 'pasted' | 'copied' | 'skipped' | null = null;
 
 /** Plano da fita de trechos: motores na ordem e quantos trechos cada um gera. */
 let ribbonPlan: { engines: string[]; chunks: number[]; total: number } | null = null;
@@ -572,9 +582,22 @@ function fillConfig(): void {
   field<HTMLSelectElement>('whisper-lang').value = config.whisperLang;
   field<HTMLInputElement>('whisper-srt').checked = config.whisperSrt;
   field<HTMLSelectElement>('whisper-device').value = config.whisperDevice;
+  field<HTMLInputElement>('dictate-shortcut').value = config.dictateShortcut;
+  field<HTMLInputElement>('dictate-paste').checked = config.dictatePaste;
+  renderDictateShortcut(state.dictate);
   if (!field<HTMLInputElement>('paste-name').value) field<HTMLInputElement>('paste-name').value = 'voz';
   updateVoiceOutroVisibility();
   updateTranscribeButtons();
+}
+
+/**
+ * Nota do atalho do ditado nas Configurações: some quando o atalho está
+ * registrado e vira aviso quando ele já está em uso por outro programa.
+ */
+function renderDictateShortcut(info: { warning: string | null }): void {
+  const note = field('dictate-shortcut-note');
+  note.hidden = !info.warning;
+  note.textContent = info.warning ?? '';
 }
 
 async function loadState(): Promise<void> {
@@ -1161,12 +1184,33 @@ async function startDictation(): Promise<void> {
   dictateStarting = false;
   dictating = true;
   dictateStartedAt = dictateNow();
+  lastDictatePaste = null;
+  // Avisa o principal para a janelinha do ditado (quando o Voz está minimizado).
+  void invoke('dictate-state', { active: true }).catch(() => undefined);
   renderDictation();
   if (dictateTimer !== undefined) window.clearInterval(dictateTimer);
   dictateTimer = window.setInterval(updateDictateTimer, DICTATE_TICK_MS);
   updateButtons();
   updateTranscribeButtons();
   updateDictateButtons();
+}
+
+/**
+ * Avisa o principal do texto ditado: ele decide colar no app em uso (quando o
+ * Voz não está em foco e a opção está ligada). Guarda o que aconteceu e, quando
+ * não deu para colar, avisa "Texto copiado; cole com Ctrl+V".
+ */
+async function notifyDictateResult(payload: { text?: string; error?: string }): Promise<void> {
+  try {
+    const result = await invoke<{ status: 'pasted' | 'copied' | 'skipped' }>(
+      'dictate-result',
+      payload,
+    );
+    lastDictatePaste = result.status;
+    if (result.status === 'copied') setStatus('Texto copiado; cole com Ctrl+V');
+  } catch {
+    lastDictatePaste = null;
+  }
 }
 
 /** Para a gravação, transcreve o WAV e mostra o texto no bloco Ditado. */
@@ -1182,6 +1226,8 @@ async function stopDictation(): Promise<void> {
   const recorder = dictateRecorder;
   dictateRecorder = null;
   dictating = false;
+  // Esconde a janelinha do ditado: acabou a gravação.
+  void invoke('dictate-state', { active: false }).catch(() => undefined);
   renderDictation();
   updateButtons();
   updateTranscribeButtons();
@@ -1195,8 +1241,12 @@ async function stopDictation(): Promise<void> {
     field<HTMLTextAreaElement>('dictate-text').value = text;
     if (text) setStatus('Ditado concluído em ' + clock(result.elapsedSec) + '.');
     else setStatus('Não ouvi nada');
+    // Cola no app em uso quando o Voz não está em foco; com o Voz em foco, o
+    // texto fica só no bloco Ditado.
+    await notifyDictateResult({ text });
   } catch (err) {
     setStatus(message(err), true);
+    await notifyDictateResult({ error: message(err) });
   } finally {
     dictateStopping = false;
     renderDictation();
@@ -1216,6 +1266,8 @@ function cancelDictation(): void {
     dictateStarting = false;
   }
   dictating = false;
+  // Esconde a janelinha do ditado (cancelamento).
+  void invoke('dictate-state', { active: false }).catch(() => undefined);
   if (dictateTimer !== undefined) {
     window.clearInterval(dictateTimer);
     dictateTimer = undefined;
@@ -1367,6 +1419,8 @@ async function saveSettings(): Promise<void> {
     whisperLang: field<HTMLSelectElement>('whisper-lang').value,
     whisperSrt: field<HTMLInputElement>('whisper-srt').checked,
     whisperDevice: field<HTMLSelectElement>('whisper-device').value,
+    dictateShortcut: value('dictate-shortcut'),
+    dictatePaste: field<HTMLInputElement>('dictate-paste').checked,
   };
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
@@ -1590,6 +1644,15 @@ window.voz.onTranscribeProgress((progress) => {
 
 /** O atalho global alterna gravar/parar pelo evento IPC `dictate-toggle`. */
 window.voz.onDictateToggle(() => toggleDictation());
+
+/** O principal informa se o atalho configurado está registrado (ou em uso). */
+window.voz.onDictateShortcut((info) => {
+  if (!state) return;
+  state.dictate.shortcut = info.accelerator;
+  state.dictate.registered = info.registered;
+  state.dictate.warning = info.warning;
+  renderDictateShortcut(state.dictate);
+});
 
 window.voz.onWarning((text) => showWarning(text));
 

@@ -116,6 +116,7 @@ interface KillableChild {
   pid?: number;
   killed: boolean;
   exitCode: number | null;
+  signalCode?: NodeJS.Signals | null;
   kill(signal?: NodeJS.Signals): boolean;
   once?(event: string, listener: (...args: any[]) => void): unknown;
 }
@@ -126,7 +127,7 @@ export const KILL_TIMEOUT_MS = 10000;
 /** Resolve quando o filho sair (ou quando estourar o prazo). */
 function waitForExit(child: KillableChild, timeoutMs: number): Promise<void> {
   const once = child.once;
-  if (!once || child.exitCode !== null) return Promise.resolve();
+  if (!once || hasExited(child)) return Promise.resolve();
   return new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
@@ -148,13 +149,18 @@ function waitForExit(child: KillableChild, timeoutMs: number): Promise<void> {
  * manda SIGTERM ao próprio filho. Nunca toca em outro PID. A Promise resolve
  * quando o processo sai (ou após `timeoutMs`, para não travar a saída do app).
  */
+/** Terminou por código ou por sinal (no Linux, morte por sinal deixa exitCode nulo). */
+export function hasExited(child: { exitCode: number | null; signalCode?: NodeJS.Signals | null }): boolean {
+  return child.exitCode !== null || (child.signalCode ?? null) !== null;
+}
+
 export function killChild(
   child: KillableChild,
   platform: NodeJS.Platform = process.platform,
   spawnFn: typeof spawn = spawn,
   timeoutMs = KILL_TIMEOUT_MS,
 ): Promise<void> {
-  if (child.exitCode !== null) return Promise.resolve();
+  if (hasExited(child)) return Promise.resolve();
   const exited = waitForExit(child, timeoutMs);
   if (platform === 'win32' && typeof child.pid === 'number') {
     const killer = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {

@@ -75,7 +75,7 @@ async function waitFor(predicate, timeoutMs = 3000) {
 
 /** Resolve quando o processo filho termina; rejeita se não terminar no prazo. */
 function waitExit(child: any, timeoutMs = 5000): Promise<void> {
-  if (child.exitCode !== null) return Promise.resolve();
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error('o processo filho não encerrou dentro do prazo'));
@@ -89,7 +89,7 @@ function waitExit(child: any, timeoutMs = 5000): Promise<void> {
 
 /** Confirma que o filho realmente terminou (não apenas sumiu da referência). */
 function assertExited(child: any) {
-  assert.notStrictEqual(child.exitCode, null, 'o processo filho deveria ter terminado');
+  assert.ok(child.exitCode !== null || child.signalCode !== null, 'o processo filho deveria ter terminado');
 }
 
 // --- argumentos ------------------------------------------------------------

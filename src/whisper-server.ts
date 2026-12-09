@@ -2,7 +2,7 @@ import * as http from 'http';
 import * as net from 'net';
 import { randomBytes } from 'crypto';
 import { spawn, type ChildProcess } from 'child_process';
-import { killChild } from './runner';
+import { hasExited, killChild } from './runner';
 import type { WhisperDevice, WhisperLang } from './whisper';
 
 /** Endereço do servidor: só o loopback, nunca a rede. */
@@ -169,7 +169,7 @@ export class WhisperServer {
 
   /** `true` enquanto o processo está vivo. */
   get running(): boolean {
-    return this.child !== null && this.child.exitCode === null;
+    return this.child !== null && !hasExited(this.child);
   }
 
   /**

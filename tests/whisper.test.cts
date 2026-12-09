@@ -1,0 +1,86 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const path = require('node:path');
+
+const {
+  buildWhisperArgs,
+  parseProgress,
+  needsFfmpeg,
+  isSupportedAudio,
+  uniqueOutBase,
+  defaultWhisperPaths,
+} = require('../build/whisper');
+
+const base = {
+  exe: 'w',
+  model: 'm.bin',
+  input: 'a.wav',
+  outBase: 'o/a',
+  lang: 'pt',
+  srt: true,
+};
+
+test('buildWhisperArgs monta os argumentos na ordem esperada', () => {
+  assert.deepStrictEqual(
+    buildWhisperArgs({ ...base }),
+    ['-m', 'm.bin', '-f', 'a.wav', '-l', 'pt', '-otxt', '-osrt', '-of', 'o/a', '-pp', '-np'],
+  );
+});
+
+test('buildWhisperArgs omite -osrt quando srt é falso', () => {
+  assert.ok(!buildWhisperArgs({ ...base, srt: false }).includes('-osrt'));
+  assert.ok(buildWhisperArgs({ ...base, srt: false }).includes('-otxt'));
+});
+
+test('buildWhisperArgs aceita idioma auto', () => {
+  const args = buildWhisperArgs({ ...base, lang: 'auto' });
+  assert.strictEqual(args[args.indexOf('-l') + 1], 'auto');
+});
+
+test('parseProgress lê a porcentagem da linha do -pp', () => {
+  assert.strictEqual(parseProgress('whisper_print_progress_callback: progress =  43%'), 43);
+  assert.strictEqual(parseProgress('progress = 100%'), 100);
+  assert.strictEqual(parseProgress('progress = 0%'), 0);
+});
+
+test('parseProgress devolve null fora do formato', () => {
+  assert.strictEqual(parseProgress('qualquer coisa'), null);
+  assert.strictEqual(parseProgress(''), null);
+});
+
+test('needsFfmpeg reconhece formatos que exigem conversão', () => {
+  assert.strictEqual(needsFfmpeg('x.M4A'), true);
+  assert.strictEqual(needsFfmpeg('x.mp3'), false);
+  assert.strictEqual(needsFfmpeg('x.wav'), false);
+  assert.strictEqual(needsFfmpeg('x.opus'), true);
+});
+
+test('isSupportedAudio recusa o que não é áudio conhecido', () => {
+  assert.strictEqual(isSupportedAudio('x.txt'), false);
+  assert.strictEqual(isSupportedAudio('x.wav'), true);
+  assert.strictEqual(isSupportedAudio('x.m4a'), true);
+});
+
+test('uniqueOutBase evita sobrescrever quando o .txt já existe', () => {
+  const ex = new Set([path.join('d', 'r.txt')]);
+  assert.strictEqual(uniqueOutBase('d', 'r', (p) => ex.has(p)), path.join('d', 'r (2)'));
+});
+
+test('uniqueOutBase também considera conflito só no .srt', () => {
+  const ex = new Set([path.join('d', 'r.srt')]);
+  assert.strictEqual(uniqueOutBase('d', 'r', (p) => ex.has(p)), path.join('d', 'r (2)'));
+});
+
+test('uniqueOutBase mantém o nome quando nada existe', () => {
+  assert.strictEqual(uniqueOutBase('d', 'r', () => false), path.join('d', 'r'));
+});
+
+test('defaultWhisperPaths traz os padrões do Windows e vazio no Linux', () => {
+  assert.deepStrictEqual(defaultWhisperPaths('win32'), {
+    exe: 'C:\\whisper\\whisper.cpp\\build-vk\\bin\\whisper-cli.exe',
+    model: 'C:\\models\\whisper\\ggml-large-v3-turbo.bin',
+  });
+  assert.deepStrictEqual(defaultWhisperPaths('linux'), { exe: '', model: '' });
+});

@@ -24,6 +24,16 @@ function touch(file) {
   return file;
 }
 
+/**
+ * Cria um link sem alvo no caminho indicado. No Windows usa junction, que não
+ * exige privilégio; nos demais sistemas, um link simbólico comum.
+ */
+function danglingLink(linkPath) {
+  const target = path.join(path.dirname(linkPath), 'alvo-inexistente');
+  if (process.platform === 'win32') fs.symlinkSync(target, linkPath, 'junction');
+  else fs.symlinkSync(target, linkPath);
+}
+
 /** Spawn que roda a fixture no lugar do `whisper-cli`, com o env indicado. */
 function fakeSpawn(env = {}) {
   return (exe, args, options = {}) =>
@@ -421,4 +431,72 @@ test('cancelar durante a leitura do .txt não publica o item atual', async (t) =
     [],
     'os temporários devem ser apagados',
   );
+});
+
+test('cancelar durante a publicação desfaz os arquivos do item', { timeout: 10000 }, async (t) => {
+  const dir = tempDir(t);
+  const outDir = path.join(dir, 'saida');
+  const source = touch(path.join(dir, 'audio.wav'));
+
+  // Segura o link do .txt para cancelar com a publicação em curso.
+  const fsPromises = fs.promises;
+  const originalLink = fsPromises.link;
+  let releaseLink = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releaseLink = () => resolve();
+  });
+  let notifyLink = () => {};
+  const linkStarted = new Promise<void>((resolve) => {
+    notifyLink = () => resolve();
+  });
+  fsPromises.link = async (src, dest) => {
+    notifyLink();
+    await gate;
+    return originalLink(src, dest);
+  };
+  t.after(() => {
+    fsPromises.link = originalLink;
+  });
+
+  const transcriber = makeTranscriber(dir, { outDir });
+  const running = transcriber.run([{ file: source }], () => {});
+  await linkStarted;
+  await transcriber.cancel();
+  releaseLink();
+  const results = await running;
+
+  assert.strictEqual(results.length, 0, 'o item em publicação não deve ser publicado');
+  assert.deepStrictEqual(
+    fs.readdirSync(outDir).filter((n) => /\.(txt|srt)$/.test(n)),
+    [],
+    'nada publicado na pasta final',
+  );
+  assert.deepStrictEqual(
+    fs.readdirSync(outDir).filter((n) => n.startsWith('.voz-')),
+    [],
+    'os temporários devem ser apagados',
+  );
+});
+
+test('destino que é link sem alvo avança o sufixo em vez de travar', { timeout: 10000 }, async (t) => {
+  const dir = tempDir(t);
+  const outDir = path.join(dir, 'saida');
+  fs.mkdirSync(outDir, { recursive: true });
+  const linkPath = path.join(outDir, 'audio.txt');
+  // `existsSync` segue o link e não o vê, mas o destino continua ocupado.
+  danglingLink(linkPath);
+  assert.strictEqual(fs.existsSync(linkPath), false, 'o link sem alvo não aparece em existsSync');
+  const source = touch(path.join(dir, 'audio.wav'));
+  const transcriber = makeTranscriber(dir, { outDir });
+
+  const results = await transcriber.run([{ file: source }], () => {});
+
+  assert.ok(
+    results[0].txt.endsWith('audio (2).txt'),
+    `esperava publicar em "audio (2).txt", veio ${results[0].txt}`,
+  );
+  assert.strictEqual(results[0].text, 'Olá mundo.');
+  assert.strictEqual(fs.readFileSync(results[0].txt, 'utf8'), 'Olá mundo.');
+  // O link original deve continuar onde estava, intacto.
+  assert.ok(fs.lstatSync(linkPath).isSymbolicLink());
 });

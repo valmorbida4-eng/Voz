@@ -142,6 +142,21 @@ export function safeOutName(file: string): string {
   return cleaned || 'transcricao';
 }
 
+/**
+ * `true` quando o caminho está ocupado no disco. Usa `lstat` (e não
+ * `existsSync`) para reconhecer também link simbólico/junction **sem alvo**:
+ * `existsSync` segue o link e devolve `false`, mas criar por cima dele ainda dá
+ * `EEXIST`, o que faria o mesmo nome-base ser escolhido para sempre.
+ */
+function pathOccupied(p: string): boolean {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** `true` quando `target` fica dentro de `dir` (pelos caminhos absolutos). */
 function isInsideDir(dir: string, target: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(target));
@@ -334,6 +349,15 @@ export class Transcriber {
         return fail(`Falha ao gravar a transcrição: ${errorMessage(err)}`);
       }
 
+      // Cancelar durante a publicação também descarta o item: o processo já
+      // terminou, mas os arquivos finais recém-criados são desfeitos e os
+      // temporários, apagados, para o usuário não receber um resultado cancelado.
+      if (this.cancelRequested) {
+        await this.undoPublished(published);
+        await this.cleanupTmp(tmpBase);
+        return null;
+      }
+
       const text = raw.replace(/^\uFEFF/, '').trim();
       const result: TranscribeResult = { file: item.file, txt: published.txt, elapsedSec: elapsed() };
 
@@ -373,7 +397,7 @@ export class Transcriber {
     let createdTxt: string | null = null;
     try {
       for (;;) {
-        const base = uniqueOutBase(this.outDir, name, (p) => fs.existsSync(p));
+        const base = uniqueOutBase(this.outDir, name, pathOccupied);
         const txt = base + '.txt';
         if (!(await this.linkExclusive(tmpTxt, txt))) continue;
         createdTxt = txt;
@@ -422,6 +446,14 @@ export class Transcriber {
   private async cleanupTmp(base: string): Promise<void> {
     await fs.promises.rm(base + '.txt', { force: true }).catch(() => undefined);
     await fs.promises.rm(base + '.srt', { force: true }).catch(() => undefined);
+  }
+
+  /** Desfaz os arquivos finais já publicados de um item (cancelamento). */
+  private async undoPublished(published: { txt: string; srt?: string }): Promise<void> {
+    await fs.promises.rm(published.txt, { force: true }).catch(() => undefined);
+    if (published.srt) {
+      await fs.promises.rm(published.srt, { force: true }).catch(() => undefined);
+    }
   }
 
   /** Converte o áudio para WAV 16 kHz mono no arquivo temporário indicado. */

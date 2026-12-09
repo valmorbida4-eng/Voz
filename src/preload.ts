@@ -13,6 +13,7 @@ const channels = new Set([
   'cancel',
   'transcribe',
   'transcribe-cancel',
+  'dictate-transcribe',
   'open-out-dir',
   'read-audio',
   'save-wav',
@@ -34,6 +35,9 @@ contextBridge.exposeInMainWorld('voz', {
   },
   onTranscribeProgress(listener: (progress: unknown) => void) {
     ipcRenderer.on('transcribe-progress', (_event, progress: unknown) => listener(progress));
+  },
+  onDictateToggle(listener: () => void) {
+    ipcRenderer.on('dictate-toggle', () => listener());
   },
   onWarning(listener: (text: string) => void) {
     ipcRenderer.on('warning', (_event, text: string) => listener(text));

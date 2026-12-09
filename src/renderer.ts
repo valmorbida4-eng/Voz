@@ -152,6 +152,7 @@ interface VozApi {
   ): Promise<{ ok: true; data: T } | { ok: false; message: string }>;
   onProgress(listener: (progress: ProgressInfo) => void): void;
   onTranscribeProgress(listener: (progress: TranscribeProgressInfo) => void): void;
+  onDictateToggle(listener: () => void): void;
   onWarning(listener: (text: string) => void): void;
   onEngines(listener: (engines: EngineInfo[]) => void): void;
   onResources(listener: (resources: ResourceState) => void): void;
@@ -187,6 +188,9 @@ let audioQueue: string[] = [];
 let transcripts: TranscribeResultInfo[] = [];
 /** Há uma transcrição em andamento. */
 let transcribing = false;
+
+/** Há uma gravação de ditado em andamento. */
+let dictating = false;
 
 /** Plano da fita de trechos: motores na ordem e quantos trechos cada um gera. */
 let ribbonPlan: { engines: string[]; chunks: number[]; total: number } | null = null;
@@ -388,7 +392,7 @@ async function updateEstimate(): Promise<void> {
 function updateButtons(): void {
   const text = field<HTMLTextAreaElement>('text').value;
   const hasWork = queue.length > 0 || (text.trim().length > 0 && text.length <= maxChars());
-  const ready = !busy && !transcribing && enginesReady() && hasWork;
+  const ready = !busy && !transcribing && !dictating && enginesReady() && hasWork;
   const generate = field<HTMLButtonElement>('generate');
   generate.disabled = !ready;
   generate.textContent = busy ? 'Gerando…' : 'Gerar áudio';
@@ -403,6 +407,7 @@ function setBusy(next: boolean): void {
   busy = next;
   updateButtons();
   updateTranscribeButtons();
+  updateDictateButtons();
 }
 
 function updateVoiceOutroVisibility(): void {
@@ -797,7 +802,7 @@ function whisperUnavailableReason(): string {
 
 /** Habilita/desabilita Transcrever e Cancelar e mostra a razão quando bloqueado. */
 function updateTranscribeButtons(): void {
-  const pronto = !transcribing && !busy && whisperReady() && audioQueue.length > 0;
+  const pronto = !transcribing && !busy && !dictating && whisperReady() && audioQueue.length > 0;
   const botao = field<HTMLButtonElement>('transcribe');
   botao.disabled = !pronto;
   botao.textContent = transcribing ? 'Transcrevendo…' : 'Transcrever';
@@ -805,6 +810,7 @@ function updateTranscribeButtons(): void {
   let razao = '';
   if (audioQueue.length === 0) razao = 'Escolha um ou mais áudios para transcrever.';
   else if (!whisperReady()) razao = whisperUnavailableReason();
+  else if (dictating) razao = 'Aguarde o ditado terminar.';
   else if (busy) razao = 'Aguarde a geração terminar.';
   field('transcribe-note').textContent = transcribing ? '' : razao;
 }
@@ -925,11 +931,12 @@ function setTranscribing(next: boolean): void {
   transcribing = next;
   updateButtons();
   updateTranscribeButtons();
+  updateDictateButtons();
 }
 
 /** Roda a transcrição para `files`; a fila da aba nunca é alterada aqui. */
 async function runTranscription(files: string[]): Promise<void> {
-  if (transcribing || busy) return;
+  if (transcribing || busy || dictating) return;
   transcripts = [];
   renderTranscripts();
   clearNotice();
@@ -981,6 +988,220 @@ async function saveWhisperOptions(): Promise<void> {
   }
 }
 
+// --- Ditado ----------------------------------------------------------------
+
+/** Duração máxima de um ditado (5 min); ao atingir, para e transcreve. */
+const MAX_DICTATION_MS = 5 * 60 * 1000;
+/** Intervalo do relógio do ditado na tela (ms). */
+const DICTATE_TICK_MS = 250;
+
+/** Captura de microfone em andamento. */
+interface DictationRecorder {
+  /** Encerra a captura e devolve as amostras mono e a taxa de amostragem. */
+  stop(): Promise<{ samples: Float32Array; sampleRate: number }>;
+  /** Libera o microfone sem transcrever. */
+  cancel(): void;
+}
+
+/** Relógio em ms; injetável no smoke para testar o limite de 5 min. */
+let dictateNow: () => number = () => Date.now();
+/** Abre o microfone; injetável no smoke (`getUserMedia` simulado). */
+let dictateGetUserMedia: (constraints: MediaStreamConstraints) => Promise<MediaStream> =
+  (constraints) => navigator.mediaDevices.getUserMedia(constraints);
+/** Cria o gravador a partir do stream; injetável no smoke (áudio simulado). */
+let dictateNewRecorder: (stream: MediaStream) => DictationRecorder = createDictationRecorder;
+
+let dictateStartedAt = 0;
+let dictateTimer: number | undefined;
+let dictateRecorder: DictationRecorder | null = null;
+/** Impede uma segunda parada de atropelar a primeira (duas pressões rápidas). */
+let dictateStopping = false;
+
+/**
+ * Gravador com Web Audio: junta blocos de Float32 do microfone. O processador
+ * vai para um ganho zero antes do destino, sem realimentar o alto-falante.
+ */
+function createDictationRecorder(stream: MediaStream): DictationRecorder {
+  const context = new AudioContext();
+  const source = context.createMediaStreamSource(stream);
+  const processor = context.createScriptProcessor(4096, 1, 1);
+  const mute = context.createGain();
+  mute.gain.value = 0;
+  const blocks: Float32Array[] = [];
+  processor.onaudioprocess = (event) => {
+    blocks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+  };
+  source.connect(processor);
+  processor.connect(mute);
+  mute.connect(context.destination);
+  const release = (): void => {
+    processor.disconnect();
+    source.disconnect();
+    mute.disconnect();
+    stream.getTracks().forEach((track) => track.stop());
+  };
+  return {
+    async stop() {
+      const sampleRate = context.sampleRate;
+      release();
+      await context.close();
+      let total = 0;
+      for (const block of blocks) total += block.length;
+      const samples = new Float32Array(total);
+      let offset = 0;
+      for (const block of blocks) {
+        samples.set(block, offset);
+        offset += block.length;
+      }
+      return { samples, sampleRate };
+    },
+    cancel() {
+      release();
+      void context.close();
+    },
+  };
+}
+
+/** Mostra o botão (Gravar/Parar) e o relógio do ditado. */
+function renderDictation(): void {
+  const button = field<HTMLButtonElement>('dictate-toggle');
+  button.textContent = dictating ? '■ Parar' : '● Gravar';
+  button.setAttribute('aria-pressed', String(dictating));
+  field('dictate-timer').textContent = clock(
+    dictating ? (dictateNow() - dictateStartedAt) / 1000 : 0,
+  );
+}
+
+/** Atualiza o relógio e para sozinho ao atingir o limite de 5 min. */
+function updateDictateTimer(): void {
+  if (!dictating) return;
+  const elapsedMs = dictateNow() - dictateStartedAt;
+  field('dictate-timer').textContent = clock(elapsedMs / 1000);
+  if (elapsedMs >= MAX_DICTATION_MS) void stopDictation();
+}
+
+/** Habilita/desabilita os controles do ditado conforme o estado. */
+function updateDictateButtons(): void {
+  field<HTMLButtonElement>('dictate-toggle').disabled = !dictating && (busy || transcribing);
+  const text = field<HTMLTextAreaElement>('dictate-text').value.trim();
+  field<HTMLButtonElement>('dictate-copy').disabled = !text;
+  field<HTMLButtonElement>('dictate-to-speak').disabled = !text;
+}
+
+/** Abre o microfone e começa a gravar; falhas viram aviso na tela. */
+async function startDictation(): Promise<void> {
+  if (dictating || dictateStopping) return;
+  if (busy || transcribing) {
+    setStatus('Aguarde a geração ou a transcrição terminar.', true);
+    return;
+  }
+  let stream: MediaStream;
+  try {
+    stream = await dictateGetUserMedia({ audio: true });
+  } catch {
+    setStatus('Microfone indisponível', true);
+    return;
+  }
+  // Duas pressões rápidas: o microfone pode chegar depois de um Parar pedido.
+  if (dictating || dictateStopping) {
+    stream.getTracks().forEach((track) => track.stop());
+    return;
+  }
+  try {
+    dictateRecorder = dictateNewRecorder(stream);
+  } catch {
+    stream.getTracks().forEach((track) => track.stop());
+    setStatus('Microfone indisponível', true);
+    return;
+  }
+  dictating = true;
+  dictateStartedAt = dictateNow();
+  renderDictation();
+  if (dictateTimer !== undefined) window.clearInterval(dictateTimer);
+  dictateTimer = window.setInterval(updateDictateTimer, DICTATE_TICK_MS);
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+}
+
+/** Para a gravação, transcreve o WAV e mostra o texto no bloco Ditado. */
+async function stopDictation(): Promise<void> {
+  if (!dictating || dictateStopping) return;
+  dictateStopping = true;
+  dictating = false;
+  if (dictateTimer !== undefined) {
+    window.clearInterval(dictateTimer);
+    dictateTimer = undefined;
+  }
+  renderDictation();
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+  const recorder = dictateRecorder;
+  dictateRecorder = null;
+  try {
+    if (!recorder) return;
+    const { samples, sampleRate } = await recorder.stop();
+    const wav = encodeWav16k(samples, sampleRate);
+    const result = await invoke<{ text: string; elapsedSec: number }>('dictate-transcribe', { wav });
+    const text = (result.text || '').trim();
+    field<HTMLTextAreaElement>('dictate-text').value = text;
+    if (text) setStatus('Ditado concluído em ' + clock(result.elapsedSec) + '.');
+    else setStatus('Não ouvi nada');
+    updateDictateButtons();
+  } catch (err) {
+    setStatus(message(err), true);
+  } finally {
+    dictateStopping = false;
+  }
+}
+
+/** Cancela a gravação em curso e libera o microfone (ao sair do Voz). */
+function cancelDictation(): void {
+  if (!dictating && !dictateRecorder) return;
+  dictating = false;
+  if (dictateTimer !== undefined) {
+    window.clearInterval(dictateTimer);
+    dictateTimer = undefined;
+  }
+  const recorder = dictateRecorder;
+  dictateRecorder = null;
+  recorder?.cancel();
+  renderDictation();
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+}
+
+/** Alterna gravar/parar: usado pelo botão e pelo atalho global. */
+function toggleDictation(): void {
+  if (dictating) void stopDictation();
+  else void startDictation();
+}
+
+/** Copia o texto ditado para a área de transferência. */
+async function copyDictation(button: HTMLButtonElement): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(field<HTMLTextAreaElement>('dictate-text').value);
+    button.textContent = 'Copiado';
+    window.setTimeout(() => {
+      button.textContent = 'Copiar';
+    }, 1500);
+  } catch (err) {
+    setStatus(message(err), true);
+  }
+}
+
+/** Leva o texto ditado para a caixa da aba Falar. */
+function dictateToSpeak(): void {
+  const text = field<HTMLTextAreaElement>('dictate-text').value;
+  if (!text.trim()) return;
+  const target = field<HTMLTextAreaElement>('text');
+  target.value = text;
+  target.dispatchEvent(new Event('input'));
+  selectTab('falar');
+}
+
 async function openTexts(): Promise<void> {
   try {
     const picked = await invoke<{ name: string; text: string }[]>('choose-texts');
@@ -996,6 +1217,10 @@ async function openTexts(): Promise<void> {
 }
 
 async function runGeneration(): Promise<void> {
+  if (dictating) {
+    setStatus('Pare o ditado antes de gerar.', true);
+    return;
+  }
   const text = field<HTMLTextAreaElement>('text').value;
   let jobs: QueueItem[];
   let mode: 'paste' | 'queue';
@@ -1191,6 +1416,12 @@ function wire(): void {
   field('open-texts').addEventListener('click', () => void openTexts());
   wireTabs();
   field('open-audio').addEventListener('click', () => void openAudio());
+  field('dictate-toggle').addEventListener('click', toggleDictation);
+  field('dictate-copy').addEventListener('click', () =>
+    void copyDictation(field<HTMLButtonElement>('dictate-copy')),
+  );
+  field('dictate-to-speak').addEventListener('click', dictateToSpeak);
+  window.addEventListener('beforeunload', () => cancelDictation());
   field('transcribe').addEventListener('click', () => void runTranscription(audioQueue.slice()));
   field('transcribe-cancel').addEventListener('click', () => {
     field('transcribe-progress').textContent = 'Cancelando…';
@@ -1300,6 +1531,9 @@ window.voz.onTranscribeProgress((progress) => {
     '% · ' + clock(progress.elapsedSec);
 });
 
+/** O atalho global alterna gravar/parar pelo evento IPC `dictate-toggle`. */
+window.voz.onDictateToggle(() => toggleDictation());
+
 window.voz.onWarning((text) => showWarning(text));
 
 window.voz.onEngines((engines) => {
@@ -1357,6 +1591,8 @@ async function init(): Promise<void> {
   renderResults();
   renderAudioQueue();
   renderTranscripts();
+  renderDictation();
+  updateDictateButtons();
   updateEstimate();
   try {
     await loadState();

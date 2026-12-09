@@ -592,8 +592,104 @@ require("../build/main.js");
     assert.notEqual(corClaro, corEscuro, "temas claro e escuro precisam diferir");
     await execute("definirTema('sistema')");
 
+    // --- Ditado -------------------------------------------------------------
+    // Microfone simulado: Gravar vira Parar com relógio; ao parar, o WAV 16 kHz
+    // vai por `dictate-transcribe` e o texto aparece no bloco Ditado.
+    await execute(`(() => {
+      window.__dictateCalls = [];
+      dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(16000), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') {
+          const view = new DataView(input.wav.buffer, input.wav.byteOffset, input.wav.byteLength);
+          window.__dictateCalls.push({
+            length: input.wav.length,
+            channels: view.getUint16(22, true),
+            sampleRate: view.getUint32(24, true),
+            bits: view.getUint16(34, true),
+          });
+          return { text: 'texto ditado no Voz', elapsedSec: 1.2 };
+        }
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "● Gravar");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').getAttribute('aria-pressed')"), "false");
+    assert.equal(await execute("document.querySelector('#dictate-copy').disabled"), true);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').getAttribute('aria-pressed')"), "true");
+    assert.ok(await execute("/^\\d+:\\d\\d$/.test(document.querySelector('#dictate-timer').textContent)"), "o relógio do ditado precisa mostrar o tempo");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-text').value === 'texto ditado no Voz'");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "● Gravar");
+    assert.equal(await execute("window.__dictateCalls.length"), 1, "parar precisa transcrever o ditado");
+    assert.deepEqual(
+      await execute("window.__dictateCalls[0]"),
+      { length: 44 + 16000 * 2, channels: 1, sampleRate: 16000, bits: 16 },
+      "o WAV enviado precisa ser 16 kHz, mono e 16 bits",
+    );
+
+    // Copiar o texto ditado (área de transferência simulada).
+    await execute("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } }); true");
+    await execute("document.querySelector('#dictate-copy').click()");
+    await waitFor("document.querySelector('#dictate-copy').textContent === 'Copiado'");
+    assert.equal(await execute("window.__copied"), 'texto ditado no Voz');
+
+    // Enviar para Falar: preenche a caixa da aba Falar e troca de aba.
+    await execute("document.querySelector('#dictate-to-speak').click()");
+    await waitFor("document.querySelector('#panel-falar').hidden === false");
+    assert.equal(await execute("document.querySelector('#text').value"), 'texto ditado no Voz');
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+
+    // Texto vazio: "Não ouvi nada".
+    await execute(`(() => {
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(0), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') return { text: '', elapsedSec: 0.4 };
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#notice').textContent === 'Não ouvi nada'");
+
+    // Limite de 5 min: com o relógio injetado, o ditado para sozinho e transcreve.
+    await execute(`(() => {
+      window.__clock = 1000000;
+      dictateNow = () => window.__clock;
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(16000), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') return { text: 'limite atingido', elapsedSec: 1 };
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("window.__clock = 1000000 + 5 * 60 * 1000 + 1");
+    await waitFor("document.querySelector('#dictate-text').value === 'limite atingido'", 240);
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "● Gravar", "o limite de 5 min precisa parar sozinho");
+
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
-    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (fila, progresso, resultado e atalho) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
+    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (ditado, fila, progresso, resultado e atalho) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
     app.exit(0);
   } catch (error) {
     console.error(error);

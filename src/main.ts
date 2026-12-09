@@ -1190,6 +1190,21 @@ async function createWindow(): Promise<void> {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  // Microfone liberado só para a própria janela do Voz (ditado); qualquer outra
+  // origem ou permissão é negada.
+  const mediaAllowed = (contents: Electron.WebContents | null, permission: string): boolean =>
+    Boolean(win && !win.isDestroyed() && contents === win.webContents && permission === 'media');
+  // A sessão existe sempre no Electron real; a guarda mantém o teste de unidade
+  // do main (dublê sem `session`) funcionando.
+  const webSession = win.webContents.session;
+  if (webSession) {
+    webSession.setPermissionRequestHandler((contents, permission, callback) => {
+      callback(mediaAllowed(contents, permission));
+    });
+    webSession.setPermissionCheckHandler((contents, permission) =>
+      mediaAllowed(contents, permission),
+    );
+  }
   win.on('close', (event) => {
     void onWindowClose(event);
   });

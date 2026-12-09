@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { type DefaultPaths } from './tts';
 import { defaultPython, isEngineId, type EngineId } from './engines';
-import { defaultWhisperPaths, type WhisperLang } from './whisper';
+import { defaultWhisperPaths, defaultWhisperServerPath, type WhisperDevice, type WhisperLang } from './whisper';
 
 export type VoiceKind = 'padrao' | 'alternativa' | 'outro';
 
@@ -24,10 +24,18 @@ export interface Config {
   whisperExe: string;
   /** Modelo `ggml-*.bin` do Whisper (aba Transcrever). */
   whisperModel: string;
+  /** Executável `whisper-server` do whisper.cpp (ditado). */
+  whisperServer: string;
   /** Idioma da transcrição: português fixo ou detecção automática. */
   whisperLang: WhisperLang;
   /** Gera também o `.srt` além do `.txt`. */
   whisperSrt: boolean;
+  /** Onde o Whisper roda: GPU (padrão) ou CPU. */
+  whisperDevice: WhisperDevice;
+  /** Atalho global que inicia/para o ditado (accelerator do Electron). */
+  dictateShortcut: string;
+  /** Cola o texto ditado no app em uso quando o Voz não está em foco. */
+  dictatePaste: boolean;
 }
 
 /**
@@ -43,6 +51,7 @@ export const PATH_FIELDS = [
   'python',
   'whisperExe',
   'whisperModel',
+  'whisperServer',
 ] as const;
 
 export type PathField = (typeof PATH_FIELDS)[number];
@@ -66,6 +75,26 @@ export function readWhisperLang(raw: unknown): WhisperLang | undefined {
   const value = trimmed(raw);
   if (value === 'pt' || value === 'auto') return value;
   return undefined;
+}
+
+/** Onde o Whisper roda: `gpu` ou `cpu`; outra coisa é ignorada. */
+export function readWhisperDevice(raw: unknown): WhisperDevice | undefined {
+  const value = trimmed(raw);
+  if (value === 'gpu' || value === 'cpu') return value;
+  return undefined;
+}
+
+/**
+ * Atalho do ditado aceitável: um accelerator do Electron com pelo menos um
+ * modificador (senão o Voz capturaria a digitação comum, ex.: uma tecla "A").
+ * Outra coisa é ignorada e vale o padrão.
+ */
+const DICTATE_SHORTCUT = /^(?=.*(?:Control|Ctrl|Alt|Shift|Super|Command|Cmd|AltGr))[A-Za-z0-9+]{2,48}$/;
+
+export function readDictateShortcut(raw: unknown): string | undefined {
+  const value = trimmed(raw);
+  if (!value || !DICTATE_SHORTCUT.test(value)) return undefined;
+  return value;
 }
 
 /** Lista de motores aceitável: só ids conhecidos, sem repetição. */
@@ -118,8 +147,12 @@ export function defaultConfig(
     updateCheck: true,
     whisperExe: whisper.exe,
     whisperModel: whisper.model,
+    whisperServer: defaultWhisperServerPath(platform),
     whisperLang: 'pt',
     whisperSrt: true,
+    whisperDevice: 'gpu',
+    dictateShortcut: 'Control+Alt+Space',
+    dictatePaste: true,
   };
 }
 
@@ -157,6 +190,14 @@ export function loadConfig(base: Config, raw: unknown): Config {
 
   if (typeof input.whisperSrt === 'boolean') cfg.whisperSrt = input.whisperSrt;
 
+  const whisperDevice = readWhisperDevice(input.whisperDevice);
+  if (whisperDevice) cfg.whisperDevice = whisperDevice;
+
+  const dictateShortcut = readDictateShortcut(input.dictateShortcut);
+  if (dictateShortcut) cfg.dictateShortcut = dictateShortcut;
+
+  if (typeof input.dictatePaste === 'boolean') cfg.dictatePaste = input.dictatePaste;
+
   return cfg;
 }
 
@@ -182,6 +223,14 @@ export function applyCommon(base: Config, raw: unknown): Config {
   if (whisperLang) cfg.whisperLang = whisperLang;
 
   if (typeof input.whisperSrt === 'boolean') cfg.whisperSrt = input.whisperSrt;
+
+  const whisperDevice = readWhisperDevice(input.whisperDevice);
+  if (whisperDevice) cfg.whisperDevice = whisperDevice;
+
+  const dictateShortcut = readDictateShortcut(input.dictateShortcut);
+  if (dictateShortcut) cfg.dictateShortcut = dictateShortcut;
+
+  if (typeof input.dictatePaste === 'boolean') cfg.dictatePaste = input.dictatePaste;
 
   return cfg;
 }

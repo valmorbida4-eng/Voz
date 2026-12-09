@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { ENGINES, type EngineId } from './engines';
+import type { WhisperDevice } from './whisper';
 
 /** Um gibibyte, unidade usada nas mensagens e nas necessidades por motor. */
 export const GIB = 1024 ** 3;
@@ -44,6 +45,12 @@ export const ENGINE_NEEDS: Record<EngineId, EngineNeed> = {
  * Transcrever, nunca em `ENGINE_NEEDS`.
  */
 export const WHISPER_NEED: EngineNeed = { ram: 1 * GIB, vram: 2 * GIB };
+
+/**
+ * Necessidade estimada do Whisper rodando na **CPU**: sem GPU, os pesos do
+ * modelo vão todos para a RAM (cerca de 2 GB), e não há VRAM.
+ */
+export const WHISPER_CPU_NEED: EngineNeed = { ram: 2 * GIB, vram: 0 };
 
 export type ResourceLevel = 'ok' | 'atencao' | 'insuficiente';
 
@@ -279,35 +286,41 @@ export function checkResources(
  * formato de aviso dos motores de voz, mas o Whisper não se "desmarca": a
  * orientação é fechar o que usa o recurso. É só aviso; transcrever continua
  * liberado. Sem medição (`ram`/`vram` nulos ou `free` desconhecido), ignora.
+ * Na CPU, os pesos vão para a RAM: a VRAM é ignorada e a necessidade é de RAM.
  */
-export function checkWhisper(ram: RamInfo | null, vram: VramInfo | null): ResourceCheck {
+export function checkWhisper(
+  ram: RamInfo | null,
+  vram: VramInfo | null,
+  device: WhisperDevice = 'gpu',
+): ResourceCheck {
+  const need = device === 'cpu' ? WHISPER_CPU_NEED : WHISPER_NEED;
   const insuficiente: string[] = [];
   const atencao: string[] = [];
 
-  if (vram && vram.free !== null) {
-    if (vram.free < WHISPER_NEED.vram) {
+  if (need.vram > 0 && vram && vram.free !== null) {
+    if (vram.free < need.vram) {
       insuficiente.push(
         `A GPU tem ${gbCurto(vram.free)} livres e o Whisper precisa de cerca de ` +
-          `${gbCurto(WHISPER_NEED.vram)}. Feche o que usa a GPU.`,
+          `${gbCurto(need.vram)}. Feche o que usa a GPU.`,
       );
-    } else if (vram.free < WHISPER_NEED.vram + VRAM_RESERVE) {
+    } else if (vram.free < need.vram + VRAM_RESERVE) {
       atencao.push(
         `A GPU tem ${gbCurto(vram.free)} livres e o Whisper precisa de cerca de ` +
-          `${gbCurto(WHISPER_NEED.vram)}; é pouco, mas deve caber.`,
+          `${gbCurto(need.vram)}; é pouco, mas deve caber.`,
       );
     }
   }
 
-  if (ram) {
-    if (ram.free < WHISPER_NEED.ram) {
+  if (need.ram > 0 && ram) {
+    if (ram.free < need.ram) {
       insuficiente.push(
         `A RAM tem ${gbCurto(ram.free)} livres e o Whisper precisa de cerca de ` +
-          `${gbCurto(WHISPER_NEED.ram)}. Feche outros programas.`,
+          `${gbCurto(need.ram)}. Feche outros programas.`,
       );
-    } else if (ram.free < WHISPER_NEED.ram + RAM_RESERVE) {
+    } else if (ram.free < need.ram + RAM_RESERVE) {
       atencao.push(
         `A RAM tem ${gbCurto(ram.free)} livres e o Whisper precisa de cerca de ` +
-          `${gbCurto(WHISPER_NEED.ram)}; é pouco, mas deve caber.`,
+          `${gbCurto(need.ram)}; é pouco, mas deve caber.`,
       );
     }
   }

@@ -8,6 +8,7 @@ import {
   needsFfmpeg,
   parseProgress,
   uniqueOutBase,
+  type WhisperDevice,
   type WhisperLang,
 } from './whisper';
 import { killChild } from './runner';
@@ -94,6 +95,8 @@ export interface TranscriberOptions {
   lang: WhisperLang;
   /** Gera também o `.srt`. */
   srt: boolean;
+  /** Onde o Whisper roda: GPU (padrão) ou CPU. */
+  device?: WhisperDevice;
   /** Pasta de saída (criada se não existir). */
   outDir: string;
   /** `ffmpeg` do PATH, ou `null` quando ausente. */
@@ -174,6 +177,7 @@ export class Transcriber {
   private readonly model: string;
   private readonly lang: WhisperLang;
   private readonly srt: boolean;
+  private readonly device: WhisperDevice;
   private readonly outDir: string;
   private readonly ffmpeg: string | null;
   private readonly spawnFn: typeof spawn;
@@ -182,11 +186,12 @@ export class Transcriber {
 
   busy = false;
 
-  constructor({ exe, model, lang, srt, outDir, ffmpeg, spawn: spawnFn }: TranscriberOptions) {
+  constructor({ exe, model, lang, srt, device, outDir, ffmpeg, spawn: spawnFn }: TranscriberOptions) {
     this.exe = exe;
     this.model = model;
     this.lang = lang;
     this.srt = srt;
+    this.device = device ?? 'gpu';
     this.outDir = outDir;
     this.ffmpeg = ffmpeg ?? null;
     this.spawnFn = spawnFn || spawn;
@@ -288,6 +293,7 @@ export class Transcriber {
         outBase: tmpBase,
         lang: this.lang,
         srt: this.srt,
+        device: this.device,
       });
 
       // O progresso vem em linhas; um bloco `data` pode trazer a linha

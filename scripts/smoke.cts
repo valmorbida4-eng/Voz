@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {app, BrowserWindow, dialog} = require("electron");
+const {app, BrowserWindow, clipboard, dialog, globalShortcut} = require("electron");
 
 // Perfil isolado: nada do perfil real do usuário é lido ou gravado.
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "voz-smoke-"));
@@ -592,8 +592,330 @@ require("../build/main.js");
     assert.notEqual(corClaro, corEscuro, "temas claro e escuro precisam diferir");
     await execute("definirTema('sistema')");
 
+    // --- Ditado -------------------------------------------------------------
+    // Microfone simulado: Gravar vira Parar com relógio; ao parar, o WAV 16 kHz
+    // vai por `dictate-transcribe` e o texto aparece no bloco Ditado.
+    // Mantém o Voz em foco: com a janela em foco, o ditado não cola em outro app.
+    window.focus();
+    for (let index = 0; index < 40 && !window.isFocused(); index++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    await execute(`(() => {
+      window.__dictateCalls = [];
+      dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(16000), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') {
+          const view = new DataView(input.wav.buffer, input.wav.byteOffset, input.wav.byteLength);
+          window.__dictateCalls.push({
+            length: input.wav.length,
+            channels: view.getUint16(22, true),
+            sampleRate: view.getUint32(24, true),
+            bits: view.getUint16(34, true),
+          });
+          return { text: 'texto ditado no Voz', elapsedSec: 1.2 };
+        }
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "● Gravar");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').getAttribute('aria-pressed')"), "false");
+    assert.equal(await execute("document.querySelector('#dictate-copy').disabled"), true);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').getAttribute('aria-pressed')"), "true");
+    assert.ok(await execute("/^\\d+:\\d\\d$/.test(document.querySelector('#dictate-timer').textContent)"), "o relógio do ditado precisa mostrar o tempo");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-text').value === 'texto ditado no Voz'");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "● Gravar");
+    assert.equal(await execute("window.__dictateCalls.length"), 1, "parar precisa transcrever o ditado");
+    assert.deepEqual(
+      await execute("window.__dictateCalls[0]"),
+      { length: 44 + 16000 * 2, channels: 1, sampleRate: 16000, bits: 16 },
+      "o WAV enviado precisa ser 16 kHz, mono e 16 bits",
+    );
+
+    // Copiar usa a área de transferência REAL: a escrita precisa passar pelo
+    // handler de permissão (clipboard-read/clipboard-sanitized-write) do main.
+    window.focus();
+    await clipboard.writeText("");
+    await execute("document.querySelector('#dictate-copy').click()");
+    await waitFor("document.querySelector('#dictate-copy').textContent === 'Copiado'");
+    assert.equal(await clipboard.readText(), 'texto ditado no Voz', "a área de transferência precisa receber o texto ditado");
+
+    // Enviar para Falar: preenche a caixa da aba Falar e troca de aba.
+    await execute("document.querySelector('#dictate-to-speak').click()");
+    await waitFor("document.querySelector('#panel-falar').hidden === false");
+    assert.equal(await execute("document.querySelector('#text').value"), 'texto ditado no Voz');
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+
+    // Texto vazio: "Não ouvi nada".
+    await execute(`(() => {
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(0), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') return { text: '', elapsedSec: 0.4 };
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#notice').textContent === 'Não ouvi nada'");
+
+    // Limite de 5 min: com o relógio injetado, o ditado para sozinho e transcreve.
+    await execute(`(() => {
+      window.__clock = 1000000;
+      dictateNow = () => window.__clock;
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(16000), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') return { text: 'limite atingido', elapsedSec: 1 };
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("window.__clock = 1000000 + 5 * 60 * 1000 + 1");
+    await waitFor("document.querySelector('#dictate-text').value === 'limite atingido'", 240);
+    await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'", 240);
+
+    // Permissão atrasada: uma segunda pressão enquanto o microfone não chega
+    // cancela; o stream atrasado é descartado, sem gravação órfã nem transcrição,
+    // e o gerar fica reservado no intervalo.
+    window.webContents.send("engines", [{
+      id: "higgs", label: "Higgs", resource: "gpu", ownVoice: false, available: true,
+      reason: null, detail: null,
+    }]);
+    await waitFor("document.querySelector('#engines input[data-engine=\"higgs\"]:not([disabled])') !== null");
+    await execute(`(() => {
+      window.__micResolvers = [];
+      window.__micStops = 0;
+      window.__dictateCallsBefore = window.__dictateCalls.length;
+      const t = document.querySelector('#text');
+      t.value = 'bloqueio no intervalo do microfone';
+      t.dispatchEvent(new Event('input'));
+      const higgs = document.querySelector('#engines input[data-engine="higgs"]');
+      if (higgs && !higgs.checked) higgs.click();
+      dictateGetUserMedia = () => new Promise((resolve) => { window.__micResolvers.push(resolve); });
+      return true;
+    })()`);
+    await waitFor("document.querySelector('#generate').disabled === false");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("dictateStarting === true");
+    assert.equal(await execute("document.querySelector('#generate').disabled"), true, "gerar precisa ficar bloqueado enquanto o microfone não chega");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true, "transcrever precisa ficar bloqueado enquanto o microfone não chega");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("dictateStarting === false");
+    assert.equal(await execute("document.querySelector('#generate').disabled"), false, "cancelar o ditado precisa liberar o gerar");
+    // O microfone atrasado chega depois do cancelamento: precisa ser liberado.
+    await execute("window.__micResolvers[0]({ getTracks: () => [{ stop: () => { window.__micStops += 1; } }] })");
+    await waitFor("window.__micStops === 1");
+    assert.equal(await execute("dictating"), false, "o ditado cancelado não pode deixar gravação ativa");
+    assert.equal(await execute("window.__dictateCalls.length"), await execute("window.__dictateCallsBefore"), "o ditado cancelado não pode transcrever");
+
+    // Permissão atrasada, um único toque: ao chegar o microfone, grava normalmente.
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("dictateStarting === true");
+    await execute("window.__micResolvers[1]({ getTracks: () => [{ stop() {} }] })");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'");
+
+    // Parada e IPC pendentes: gerar/transcrever seguem bloqueados e o botão
+    // indica "Transcrevendo…" até o `finally` liberar.
+    await execute(`(() => {
+      window.__stopResolvers = [];
+      window.__ipcResolvers = [];
+      dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+      dictateNewRecorder = () => ({
+        stop: () => new Promise((resolve) => { window.__stopResolvers.push(resolve); }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') {
+          return new Promise((resolve) => { window.__ipcResolvers.push(() => resolve({ text: 'com parada pendente', elapsedSec: 2 })); });
+        }
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await waitFor("document.querySelector('#generate').disabled === false && document.querySelector('#transcribe').disabled === false");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("dictateStopping === true");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "Transcrevendo…", "parar precisa indicar a transcrição em andamento");
+    assert.equal(await execute("document.querySelector('#generate').disabled"), true, "gerar precisa seguir bloqueado durante a parada");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true, "transcrever precisa seguir bloqueado durante a parada");
+    // Libera o gravador: o WAV segue para o IPC, que fica pendente.
+    await execute("window.__stopResolvers[0]({ samples: new Float32Array(16000), sampleRate: 16000 })");
+    await waitFor("window.__ipcResolvers.length === 1");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(await execute("document.querySelector('#generate').disabled"), true, "gerar precisa seguir bloqueado com o IPC pendente");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true, "transcrever precisa seguir bloqueado com o IPC pendente");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "Transcrevendo…");
+    // Libera o IPC: o ditado conclui e libera o bloqueio.
+    await execute("window.__ipcResolvers[0]()");
+    await waitFor("document.querySelector('#dictate-text').value === 'com parada pendente'");
+    await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'");
+    assert.equal(await execute("document.querySelector('#generate').disabled"), false, "concluir o ditado precisa liberar o gerar");
+
+    // --- Atalho global, janelinha e colar (Task 3) --------------------------
+    // O atalho configurado (padrão Ctrl+Alt+Espaço) veio para o estado e o
+    // registro do principal bate com o que o Electron reporta.
+    assert.equal(await execute("state.dictate.shortcut"), "Control+Alt+Space");
+    assert.equal(await execute("state.dictate.paste"), true);
+    assert.equal(
+      await execute("state.dictate.registered"),
+      globalShortcut.isRegistered("Control+Alt+Space"),
+      "o estado precisa refletir o registro real do atalho",
+    );
+
+    // Configurações › Transcrição: campo do atalho (padrão) e opção de colar.
+    await execute("document.querySelector('#open-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').open === true");
+    assert.equal(await execute("document.querySelector('#dictate-shortcut').value"), "Control+Alt+Space");
+    assert.equal(await execute("document.querySelector('#dictate-paste').checked"), true);
+
+    // Atalho em uso por outro programa: aviso nas Configurações (evento do main).
+    window.webContents.send("dictate-shortcut", {
+      accelerator: "Control+Alt+Space",
+      registered: false,
+      warning: "O atalho Ctrl+Alt+Espaço está em uso por outro programa. Use o botão Gravar.",
+    });
+    await waitFor("document.querySelector('#dictate-shortcut-note').hidden === false");
+    assert.ok(await execute("document.querySelector('#dictate-shortcut-note').textContent.includes('em uso')"));
+    // Registrado de novo: o aviso some.
+    window.webContents.send("dictate-shortcut", { accelerator: "Control+Alt+Space", registered: true, warning: null });
+    await waitFor("document.querySelector('#dictate-shortcut-note').hidden === true");
+    assert.equal(await execute("document.querySelector('#dictate-shortcut-note').textContent"), "");
+
+    // Salvar grava o atalho e a opção de colar no config.json.
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor("document.querySelector('#notice').textContent === 'Configurações salvas.'");
+    await execute("document.querySelector('#close-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').open === false");
+    const dictateConfig = JSON.parse(fs.readFileSync(path.join(directory, "userData", "config.json"), "utf8"));
+    assert.equal(dictateConfig.dictateShortcut, "Control+Alt+Space", "o atalho precisa ser gravado");
+    assert.equal(dictateConfig.dictatePaste, true, "a opção de colar precisa ser gravada");
+
+    // Voz em foco: ditar pelo botão transcreve para o bloco e NÃO cola nada —
+    // a área de transferência fica intacta.
+    window.focus();
+    for (let index = 0; index < 40 && !window.isFocused(); index++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    const clipboardSentinel = "sentinela-" + Date.now();
+    await clipboard.writeText(clipboardSentinel);
+    await execute(`(() => {
+      lastDictatePaste = null;
+      dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(16000), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') return { text: 'texto focado', elapsedSec: 1 };
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-text').value === 'texto focado'");
+    await waitFor("lastDictatePaste === 'skipped'");
+    assert.equal(await execute("document.querySelector('#dictate-text').value"), "texto focado");
+    assert.equal(
+      await clipboard.readText(),
+      clipboardSentinel,
+      "com o Voz em foco, o ditado não cola nem mexe na área de transferência",
+    );
+
+    // --- Avisos do ditado na janelinha (Voz minimizado) ---------------------
+    // Minimizado, o selo e a faixa da janela não estão à vista: as falhas
+    // precisam sair na janelinha flutuante por 3 s (fluxo de `dictate-result`).
+    const miniText = async () => {
+      for (const candidate of BrowserWindow.getAllWindows()) {
+        if (candidate === window) continue;
+        try {
+          const text = await candidate.webContents.executeJavaScript(
+            '(() => { const el = document.getElementById("mini-text"); return el ? el.textContent : null; })()',
+          );
+          if (text !== null) return text;
+        } catch { /* janela ainda carregando */ }
+      }
+      return null;
+    };
+    const waitMini = async (expected) => {
+      for (let index = 0; index < 160; index++) {
+        if ((await miniText()) === expected) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail("a janelinha do ditado não mostrou \"" + expected + "\" (viu: " + JSON.stringify(await miniText()) + ")");
+    };
+
+    // Sem ditado, não existe janelinha nenhuma.
+    assert.equal(await miniText(), null, "sem ditado não pode haver janelinha flutuante");
+
+    window.minimize();
+    for (let index = 0; index < 40 && !window.isMinimized(); index++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(window.isMinimized(), true, "a janela precisa minimizar para testar a janelinha");
+
+    // Falha ao abrir o microfone: "Microfone indisponível" na janelinha.
+    await execute(`(() => {
+      dictateGetUserMedia = async () => { throw new Error('negado'); };
+      return true;
+    })()`);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitMini("Microfone indisponível");
+
+    // Texto vazio: "Não ouvi nada" na janelinha, em vez de sumir em silêncio.
+    await execute(`(() => {
+      dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+      dictateNewRecorder = () => ({
+        stop: async () => ({ samples: new Float32Array(0), sampleRate: 16000 }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') return { text: '', elapsedSec: 0.3 };
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitMini("Não ouvi nada");
+    await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'");
+
+    window.restore();
+
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
-    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (fila, progresso, resultado e atalho) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
+    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (ditado, fila, progresso, resultado e atalho), atalho global e colar e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
     app.exit(0);
   } catch (error) {
     console.error(error);

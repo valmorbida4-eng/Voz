@@ -81,8 +81,22 @@
   </section>
 
   <section id="panel-transcrever" class="panel" role="tabpanel" aria-labelledby="tab-transcrever" tabindex="0" hidden>
+    <section class="block" aria-labelledby="h-ditado">
+      <h2 id="h-ditado"><span class="step">1</span>Ditado</h2>
+      <div class="row">
+        <button id="dictate-toggle" class="primary big" type="button" aria-pressed="false">● Gravar</button>
+        <span id="dictate-timer" class="dictate-timer" role="timer">0:00</span>
+        <span class="muted">Fale no microfone e clique em Parar para transcrever.</span>
+      </div>
+      <textarea id="dictate-text" rows="3" readonly aria-label="Texto ditado" placeholder="O texto ditado aparece aqui."></textarea>
+      <div class="actions">
+        <button id="dictate-copy" type="button" disabled>Copiar</button>
+        <button id="dictate-to-speak" type="button" disabled>Enviar para Falar</button>
+      </div>
+    </section>
+
     <section class="block" aria-labelledby="h-audio">
-      <h2 id="h-audio"><span class="step">1</span>Áudio</h2>
+      <h2 id="h-audio"><span class="step">2</span>Áudio</h2>
       <div class="row">
         <button id="open-audio" type="button">Abrir arquivos</button>
         <span class="muted">Áudios que serão transcritos, na ordem da fila.</span>
@@ -91,7 +105,7 @@
     </section>
 
     <section class="block" aria-labelledby="h-opcoes">
-      <h2 id="h-opcoes"><span class="step">2</span>Opções</h2>
+      <h2 id="h-opcoes"><span class="step">3</span>Opções</h2>
       <div class="opts-row">
         <label class="voice-field">Idioma<select id="whisper-lang">
           <option value="pt">Português</option>
@@ -106,7 +120,7 @@
     </section>
 
     <section class="block" aria-labelledby="h-transcrever">
-      <h2 id="h-transcrever"><span class="step">3</span>Transcrever</h2>
+      <h2 id="h-transcrever"><span class="step">4</span>Transcrever</h2>
       <div class="actions">
         <button id="transcribe" class="primary big" type="button" disabled>Transcrever</button>
         <button id="transcribe-cancel" type="button" disabled>Cancelar</button>
@@ -116,7 +130,7 @@
     </section>
 
     <section class="block" aria-labelledby="h-transcricoes">
-      <h2 id="h-transcricoes"><span class="step">4</span>Resultados</h2>
+      <h2 id="h-transcricoes"><span class="step">5</span>Resultados</h2>
       <ul id="transcripts" class="results"></ul>
     </section>
   </section>
@@ -157,6 +171,23 @@
         <label for="cfg-whisper-model">Modelo do Whisper (.bin)</label>
         <div class="field-row"><input id="cfg-whisper-model" spellcheck="false" readonly><button id="pick-whisper-model" type="button">Selecionar</button></div>
       </div>
+      <div class="field">
+        <label for="cfg-whisper-server">Servidor do Whisper (whisper-server)</label>
+        <div class="field-row"><input id="cfg-whisper-server" spellcheck="false" readonly><button id="pick-whisper-server" type="button">Selecionar</button></div>
+      </div>
+      <div class="field">
+        <label for="whisper-device">Rodar o Whisper na</label>
+        <select id="whisper-device">
+          <option value="gpu">GPU</option>
+          <option value="cpu">CPU</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="dictate-shortcut">Atalho do ditado</label>
+        <input id="dictate-shortcut" spellcheck="false" autocomplete="off" placeholder="Control+Alt+Space">
+        <span id="dictate-shortcut-note" class="muted" hidden></span>
+      </div>
+      <label class="check"><input id="dictate-paste" type="checkbox">Colar no app em uso</label>
       <h3 class="subsection">Atualizações</h3>
       <p><span id="update-badge" class="pill" hidden>Nova versão disponível</span></p>
       <label class="check"><input id="update-check" type="checkbox">Verificar ao abrir e uma vez por dia</label>
@@ -173,6 +204,7 @@
     </div>
 </dialog>
 
+<script src="wav16.js" defer></script>
 <script src="renderer.js" defer></script>
 </body>
 </html>

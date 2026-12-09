@@ -304,6 +304,11 @@ button:disabled { opacity: .45; cursor: default; }
 .saida label.check { margin-top: 4px; margin-right: 14px; }
 .transcript-text { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* --- Ditado -------------------------------------------------------------- */
+.dictate-timer { font-variant-numeric: tabular-nums; color: var(--muted); }
+#dictate-toggle[aria-pressed="true"] { background: var(--error); border-color: var(--error); color: var(--bg); }
+#dictate-text { margin-top: 10px; }
+
 /* --- Configurações (sobreposição) --------------------------------------- */
 /* <dialog> nativo aberto com showModal(): foco preso, página inerte, Esc e
    clique fora fecham (closedby="any"). */

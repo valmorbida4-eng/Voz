@@ -1,7 +1,17 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ClipboardItem,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  screen,
+  shell,
+} from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { defaultPaths, estimate, MAX_CHARS, splitText, type DefaultPaths } from './tts';
 import {
   HiggsSynth,
@@ -27,6 +37,8 @@ import {
 } from './resources';
 import { parseArgs, type ParsedArgs } from './args';
 import { whisperUnavailableReason } from './whisper';
+import { WhisperServer } from './whisper-server';
+import { pasteText, type ExecFileFn } from './paste';
 import {
   applyCommon,
   defaultConfig,
@@ -59,6 +71,21 @@ let win: BrowserWindow | undefined;
 let config: Config;
 let runner: Runner | undefined;
 let transcriber: Transcriber | undefined;
+/** Servidor do Whisper sob demanda (ditado), reaproveitado entre ditados. */
+let whisperServer: WhisperServer | undefined;
+/** Assinatura do config que criou o servidor: mudou → sobe outro. */
+let whisperServerKey = '';
+/**
+ * Encerramento em curso do servidor do Whisper. Enquanto não terminar, um novo
+ * ditado espera, para nunca haver dois processos do Whisper ao mesmo tempo.
+ */
+let whisperServerClosing: Promise<void> | null = null;
+/**
+ * `true` a partir do início do encerramento do app: nenhuma carga nova do
+ * servidor do Whisper pode começar, senão um ditado que esperava o `stop()`
+ * anterior subiria outro processo órfão no meio do `shutdown`.
+ */
+let shuttingDown = false;
 /**
  * Trava compartilhada de geração/transcrição: vale durante toda a operação,
  * incluindo a carga do motor e o encerramento (quando `runner.busy` é falso).
@@ -76,6 +103,21 @@ let currentUpdate: Update | undefined;
 let verifiedAsset: { path: string; version: string; digest: string } | undefined;
 /** Caminho do `ffmpeg` no PATH, resolvido uma única vez (`null` = ausente). */
 let ffmpegPath: string | null | undefined;
+
+/** Janelinha flutuante do ditado (sem foco) quando o Voz está minimizado. */
+let miniWin: BrowserWindow | undefined;
+/** Relógio da janelinha ("● Gravando 0:07"). */
+let miniTimer: NodeJS.Timeout | undefined;
+/** Some com a janelinha depois de um erro (3 s). */
+let miniErrorTimer: NodeJS.Timeout | undefined;
+/** Texto atual da janelinha, reaplicado quando a página termina de carregar. */
+let miniText = '';
+/** Início da gravação, para o relógio da janelinha. */
+let miniStartedAt = 0;
+/** `true` se o atalho global configurado está registrado. */
+let dictateShortcutRegistered = false;
+/** Accelerator registrado, para não mexer no registro à toa. */
+let registeredShortcut = '';
 
 interface EngineInfo {
   id: EngineId;
@@ -416,7 +458,7 @@ async function readRawResources(): Promise<{ ram: RamInfo | null; vram: VramInfo
 async function resourceState(input: Input) {
   const engines = selectedEngines(input);
   const { ram, vram } = await readRawResources();
-  return { ram, vram, engines, check: mergeChecks(checkResources(engines, ram, vram), checkWhisper(ram, vram)) };
+  return { ram, vram, engines, check: mergeChecks(checkResources(engines, ram, vram), checkWhisper(ram, vram, config.whisperDevice)) };
 }
 
 /** Junta dois diagnósticos num só, mantendo o pior nível e todas as mensagens. */
@@ -435,6 +477,85 @@ function whisperUnavailable(): string | null {
   return whisperUnavailableReason(config.whisperExe, config.whisperModel, fs.existsSync);
 }
 
+/** Assinatura dos campos que definem o servidor: modelo, idioma, exe e device. */
+function whisperServerKeyOf(): string {
+  return [config.whisperServer, config.whisperModel, config.whisperLang, config.whisperDevice].join(
+    '\u0000',
+  );
+}
+
+/** Motivo devolvido quando uma carga nova é pedida já durante o fechamento. */
+const WHISPER_SHUTTING_DOWN = 'O Voz está encerrando.';
+
+/**
+ * Devolve o servidor do Whisper, criando-o sob demanda. Se algum campo que o
+ * define mudou (ex.: trocar GPU↔CPU, outro modelo), encerra o antigo — e AGUARDA
+ * o término — antes de o próximo ditado subir com os argumentos novos.
+ */
+async function ensureWhisperServer(): Promise<WhisperServer> {
+  // Encerramento do app em curso: não subir nada novo, senão nasce um órfão.
+  if (shuttingDown) throw new Error(WHISPER_SHUTTING_DOWN);
+  // Serializa com um encerramento em curso: se um servidor está sendo fechado
+  // (troca de GPU↔CPU, saída), espera ele terminar antes de subir outro — dois
+  // processos do Whisper não podem coexistir.
+  if (whisperServerClosing) await whisperServerClosing;
+  // A espera pode terminar já com o app fechando: confere antes de continuar.
+  if (shuttingDown) throw new Error(WHISPER_SHUTTING_DOWN);
+  const key = whisperServerKeyOf();
+  let server = whisperServer;
+  if (server && whisperServerKey !== key) {
+    await closeWhisperServer();
+    if (shuttingDown) throw new Error(WHISPER_SHUTTING_DOWN);
+    server = undefined;
+  }
+  if (!server) {
+    // Um encerramento que começou em paralelo (ex.: salvar a troca de device)
+    // precisa ter terminado antes de subir o novo.
+    if (whisperServerClosing) await whisperServerClosing;
+    if (shuttingDown) throw new Error(WHISPER_SHUTTING_DOWN);
+    server = whisperServer;
+    if (!server) {
+      whisperServerKey = key;
+      server = new WhisperServer({
+        exe: config.whisperServer,
+        model: config.whisperModel,
+        lang: config.whisperLang,
+        device: config.whisperDevice,
+      });
+      whisperServer = server;
+    }
+  }
+  return server;
+}
+
+/** Encerra o servidor do Whisper, se estiver aberto. */
+async function closeWhisperServer(): Promise<void> {
+  const server = whisperServer;
+  whisperServer = undefined;
+  whisperServerKey = '';
+  if (!server) {
+    // Já há um encerramento em curso: espera ele em vez de dar por encerrado.
+    if (whisperServerClosing) await whisperServerClosing;
+    return;
+  }
+  const closing = server.stop();
+  whisperServerClosing = closing;
+  try {
+    await closing;
+  } finally {
+    if (whisperServerClosing === closing) whisperServerClosing = null;
+  }
+}
+
+/**
+ * Encerra o servidor do Whisper quando a config que o define mudou desde
+ * `before` (ex.: trocar GPU↔CPU nas Configurações). Sem isto, o servidor
+ * antigo continuaria segurando a VRAM e só seria liberado no próximo ditado.
+ */
+async function closeWhisperServerIfChanged(before: string): Promise<void> {
+  if (whisperServer && whisperServerKeyOf() !== before) await closeWhisperServer();
+}
+
 async function appState() {
   ensureProbe();
   const whisperReason = whisperUnavailable();
@@ -449,14 +570,27 @@ async function appState() {
     platform: process.platform,
     maxChars: MAX_CHARS,
     whisper: { available: whisperReason === null, reason: whisperReason },
+    dictate: {
+      shortcut: config.dictateShortcut,
+      registered: dictateShortcutRegistered,
+      paste: config.dictatePaste,
+      warning: shortcutWarning(config.dictateShortcut, dictateShortcutRegistered),
+    },
   };
 }
 
 /** `save-config` só aceita campos comuns; caminhos são ignorados. */
-function saveConfig(input: Input): Config {
+async function saveConfig(input: Input): Promise<Config> {
+  const before = whisperServerKeyOf();
+  const beforeShortcut = config.dictateShortcut;
   config = applyCommon(config, input);
   persistConfig();
   ensureProbe();
+  // Trocar o atalho do ditado re-registra o global (e avisa se estiver em uso).
+  if (config.dictateShortcut !== beforeShortcut) applyDictateShortcut();
+  // Trocar idioma/device (ou qualquer campo do servidor) com o servidor aberto
+  // encerra o antigo e AGUARDA o término, em vez de deixá-lo segurando a VRAM.
+  await closeWhisperServerIfChanged(before);
   return config;
 }
 
@@ -490,9 +624,12 @@ async function chooseFile(input: Input): Promise<string | null> {
   if (!pathFieldOk(picked) || !path.isAbsolute(picked)) {
     throw new Error('Caminho inválido.');
   }
+  const before = whisperServerKeyOf();
   config = { ...config, [target]: picked };
   persistConfig();
   if (target === 'python') ensureProbe();
+  // Trocar o executável/modelo do Whisper pelo diálogo também reinicia o servidor.
+  await closeWhisperServerIfChanged(before);
   return picked;
 }
 
@@ -623,6 +760,10 @@ async function generate(input: Input): Promise<RunnerResult[]> {
     totalChunks,
   });
 
+  // Libera a GPU antes de gerar (só vale no modo GPU): o servidor do Whisper
+  // não pode segurar a VRAM enquanto um motor de voz vai rodar.
+  if (config.whisperDevice === 'gpu') await closeWhisperServer();
+
   // Segura a trava durante toda a operação: carga do motor, geração e
   // encerramento. Sem isso, `runner.busy` fica falso na carga/descarga e a
   // transcrição poderia começar em paralelo.
@@ -727,12 +868,17 @@ async function transcribe(input: Input): Promise<TranscribeResult[]> {
   const files = normalizeAudioFiles(input);
   if (files.length === 0) throw new Error('Nada para transcrever.');
 
+  // Libera a GPU antes de transcrever arquivos (só vale no modo GPU): o
+  // servidor do Whisper não pode segurar a VRAM enquanto o `whisper-cli` roda.
+  if (config.whisperDevice === 'gpu') await closeWhisperServer();
+
   if (!session.acquire('transcrever')) throw new Error('Aguarde a geração terminar.');
   const active = new Transcriber({
     exe: config.whisperExe,
     model: config.whisperModel,
     lang: config.whisperLang,
     srt: config.whisperSrt,
+    device: config.whisperDevice,
     outDir: config.outDir,
     ffmpeg: findFfmpeg(),
   });
@@ -755,6 +901,33 @@ function transcribeCancel(): { busy: boolean } {
 }
 
 /**
+ * Transcreve um WAV de ditado pelo `whisper-server` sob demanda. Adquire a
+ * mesma trava de sessão de gerar/transcrever — e a libera no `finally` — para
+ * que gerar ou transcrever arquivos não comece no meio da inferência. O
+ * renderizador envia o WAV 16 kHz já pronto; aqui só vai ao servidor.
+ */
+async function dictateTranscribe(input: Input): Promise<{ text: string; elapsedSec: number }> {
+  if (session.busy) throw new Error('Aguarde o término da geração ou transcrição.');
+  const wav = input.wav;
+  if (!(wav instanceof Uint8Array)) throw new Error('Áudio do ditado inválido.');
+  if (!config.whisperServer || !fs.existsSync(config.whisperServer)) {
+    throw new Error('Configure o whisper-server em Configurações.');
+  }
+  if (!config.whisperModel || !fs.existsSync(config.whisperModel)) {
+    throw new Error('Configure o modelo do Whisper em Configurações.');
+  }
+  if (!session.acquire('transcrever')) {
+    throw new Error('Aguarde o término da geração ou transcrição.');
+  }
+  try {
+    const server = await ensureWhisperServer();
+    return await server.transcribe(Buffer.from(wav));
+  } finally {
+    session.release('transcrever');
+  }
+}
+
+/**
  * Cancela a geração e a transcrição e AGUARDA o fim dos processos filhos (worker
  * Python, higgs_cli ou whisper-cli) antes de continuar — inclusive na saída.
  */
@@ -768,7 +941,16 @@ async function cancelGeneration(): Promise<void> {
 
 /** Centraliza a saída: cancelar a geração e esperar os filhos, uma vez só. */
 function shutdown(): Promise<void> {
-  if (!shutdownPromise) shutdownPromise = cancelGeneration();
+  if (!shutdownPromise) {
+    // Bloqueia novas cargas já aqui (síncrono): um ditado que esperava o stop()
+    // anterior não pode subir outro servidor no meio do fechamento.
+    shuttingDown = true;
+    shutdownPromise = (async () => {
+      await cancelGeneration();
+      await closeWhisperServer();
+      disposeDictate();
+    })();
+  }
   return shutdownPromise;
 }
 
@@ -814,6 +996,275 @@ function openOutDir(input: Input): void {
   if (config.outDir) void shell.openPath(config.outDir);
 }
 
+// --- Ditado: atalho global, janelinha e colar -------------------------------
+
+/** Corpo da janelinha flutuante do ditado (só o texto; sem interação). */
+const MINI_HTML =
+  '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><style>' +
+  'html,body{margin:0;height:100%;overflow:hidden}' +
+  'body{display:flex;align-items:center;justify-content:center;background:#1B2230;' +
+  'color:#E7ECF3;font:13px system-ui,sans-serif;padding:0 12px;box-sizing:border-box}' +
+  '#mini-text{text-align:center;line-height:1.35}' +
+  '</style></head><body><div id="mini-text"></div></body></html>';
+
+/** Localiza um comando no PATH (`where` no Windows, `which` nos demais). */
+function whichCommand(command: string): string | null {
+  const cmd = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    const out = execFileSync(cmd, [command], { encoding: 'utf8', windowsHide: true });
+    return out.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** `execFile` promissificado, sem shell (o texto nunca vai na linha de comando). */
+const execFileAsync: ExecFileFn = (file, args, options) =>
+  new Promise((resolve, reject) => {
+    execFile(file, args, options ?? {}, (err) => (err ? reject(err) : resolve()));
+  });
+
+/** Nome humano do atalho ("Control+Alt+Space" → "Ctrl+Alt+Espaço"). */
+function humanShortcut(accelerator: string): string {
+  const names: Record<string, string> = {
+    Control: 'Ctrl',
+    Ctrl: 'Ctrl',
+    Command: 'Super',
+    Cmd: 'Super',
+    Meta: 'Super',
+    Super: 'Super',
+    Space: 'Espaço',
+    Spacebar: 'Espaço',
+  };
+  return accelerator
+    .split('+')
+    .map((part) => names[part.trim()] ?? part.trim())
+    .join('+');
+}
+
+/** Aviso curto quando o atalho está em uso (ou `null` quando registrado). */
+function shortcutWarning(accelerator: string, registered: boolean): string | null {
+  if (registered || !accelerator) return null;
+  return `O atalho ${humanShortcut(accelerator)} está em uso por outro programa. Use o botão Gravar.`;
+}
+
+/**
+ * (Re)registra o atalho global do ditado conforme o config. Se o atalho já
+ * estiver em uso por outro programa, avisa nas Configurações (evento
+ * `dictate-shortcut`) e o ditado continua pelo botão.
+ */
+function applyDictateShortcut(): void {
+  if (registeredShortcut && globalShortcut) {
+    try {
+      globalShortcut.unregister(registeredShortcut);
+    } catch {
+      /* já liberado */
+    }
+  }
+  const accelerator = config.dictateShortcut;
+  registeredShortcut = accelerator;
+  let registered = false;
+  if (accelerator && globalShortcut) {
+    try {
+      registered = globalShortcut.register(accelerator, () => send('dictate-toggle', null));
+    } catch {
+      registered = false;
+    }
+  }
+  dictateShortcutRegistered = registered;
+  const warning = shortcutWarning(accelerator, registered);
+  send('dictate-shortcut', { accelerator, registered, warning });
+  if (warning) send('warning', warning);
+}
+
+/** Cria (uma vez) a janelinha flutuante do ditado, sem foco e sem barra. */
+function ensureMiniWindow(): BrowserWindow {
+  if (miniWin && !miniWin.isDestroyed()) return miniWin;
+  miniWin = new BrowserWindow({
+    width: 340,
+    height: 76,
+    show: false,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: false,
+    alwaysOnTop: true,
+    backgroundColor: '#1B2230',
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  miniWin.setAlwaysOnTop(true, 'screen-saver');
+  // A janelinha nunca recebe cliques: é só um aviso.
+  miniWin.setIgnoreMouseEvents(true);
+  miniWin.on('closed', () => {
+    miniWin = undefined;
+  });
+  void miniWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(MINI_HTML));
+  return miniWin;
+}
+
+/** Posiciona a janelinha no canto inferior direito da área útil da tela. */
+function positionMini(window: BrowserWindow): void {
+  const area = screen.getPrimaryDisplay().workArea;
+  const bounds = window.getBounds();
+  window.setPosition(
+    area.x + area.width - bounds.width - 16,
+    area.y + area.height - bounds.height - 16,
+  );
+}
+
+/** Mostra a janelinha com o texto indicado (sem roubar o foco). */
+function showMini(text: string): void {
+  const window = ensureMiniWindow();
+  miniText = text;
+  const apply = (): void => {
+    void window.webContents
+      .executeJavaScript(
+        'document.getElementById("mini-text").textContent = ' + JSON.stringify(miniText),
+      )
+      .catch(() => undefined);
+  };
+  if (window.webContents.isLoading()) window.webContents.once('did-finish-load', apply);
+  else apply();
+  positionMini(window);
+  window.setAlwaysOnTop(true, 'screen-saver');
+  if (!window.isVisible()) window.showInactive();
+}
+
+/** Esconde a janelinha do ditado. */
+function hideMini(): void {
+  if (miniWin && !miniWin.isDestroyed() && miniWin.isVisible()) miniWin.hide();
+}
+
+/**
+ * `true` quando a janelinha do ditado deve aparecer: só com o Voz minimizado
+ * (aí o botão e o selo da janela não estão à vista). Sem Electron real (testes
+ * de unidade), nada aparece.
+ */
+function miniWanted(): boolean {
+  return Boolean(
+    win && !win.isDestroyed() && typeof win.isMinimized === 'function' && win.isMinimized(),
+  );
+}
+
+/** Mostra a janelinha por alguns segundos (usada para erros e avisos). */
+function showMiniFor(text: string, ms: number): void {
+  showMini(text);
+  if (miniErrorTimer) clearTimeout(miniErrorTimer);
+  miniErrorTimer = setTimeout(() => {
+    miniErrorTimer = undefined;
+    hideMini();
+  }, ms);
+  miniErrorTimer.unref?.();
+}
+
+/** Atualiza o relógio da janelinha enquanto a gravação está ativa. */
+function updateMiniDictation(): void {
+  if (!miniWanted()) {
+    hideMini();
+    return;
+  }
+  const elapsed = Math.max(0, Math.floor((Date.now() - miniStartedAt) / 1000));
+  const minutes = Math.floor(elapsed / 60);
+  const seconds = elapsed % 60;
+  showMini(
+    '● Gravando ' + minutes + ':' + String(seconds).padStart(2, '0') + ' — ' +
+      humanShortcut(config.dictateShortcut) + ' para parar',
+  );
+}
+
+/** Liga/desliga a janelinha conforme o renderizador começa ou para o ditado. */
+function dictateState(input: Input): void {
+  const active = input.active === true;
+  if (miniErrorTimer) {
+    clearTimeout(miniErrorTimer);
+    miniErrorTimer = undefined;
+  }
+  if (miniTimer) {
+    clearInterval(miniTimer);
+    miniTimer = undefined;
+  }
+  if (!active) {
+    hideMini();
+    return;
+  }
+  miniStartedAt = Date.now();
+  updateMiniDictation();
+  miniTimer = setInterval(updateMiniDictation, 1000);
+  miniTimer.unref?.();
+}
+
+/**
+ * Depois do ditado: cola no app em uso quando o Voz não está em foco e a opção
+ * "Colar no app em uso" está ligada; com o Voz em foco, o texto já foi para o
+ * bloco Ditado e nada é colado. Erros e avisos do ditado (com o Voz minimizado)
+ * saem na janelinha por 3 s. Devolve o que aconteceu, para a tela decidir o
+ * aviso.
+ */
+async function dictateResult(
+  input: Input,
+): Promise<{ status: 'pasted' | 'copied' | 'kept' | 'skipped' }> {
+  const error = trimmed(input.error);
+  if (error) {
+    if (miniWanted()) showMiniFor(error, 3000);
+    return { status: 'skipped' };
+  }
+  const notice = trimmed(input.notice);
+  if (notice && miniWanted()) showMiniFor(notice, 3000);
+  const text = typeof input.text === 'string' ? input.text.trim() : '';
+  if (!text || !config.dictatePaste) return { status: 'skipped' };
+  // Voz em foco: o texto já está no bloco Ditado; não colar (anti-objetivo).
+  if (win && !win.isDestroyed() && typeof win.isFocused === 'function' && win.isFocused()) {
+    return { status: 'skipped' };
+  }
+  let status: 'pasted' | 'copied' | 'kept';
+  try {
+    status = await pasteText(text, {
+      platform: process.platform,
+      clipboard,
+      ClipboardItem,
+      execFile: execFileAsync,
+      which: whichCommand,
+    });
+  } catch (err) {
+    if (miniWanted()) showMiniFor('Não foi possível colar o texto.', 3000);
+    send('warning', 'Não foi possível colar o texto: ' + message(err));
+    return { status: 'skipped' };
+  }
+  if (status === 'copied' && miniWanted()) {
+    showMiniFor('Texto copiado; cole com Ctrl+V', 3000);
+  }
+  if (status === 'kept' && miniWanted()) {
+    showMiniFor('Texto no Voz; não deu para colar sem perder sua área de transferência', 3000);
+  }
+  return { status };
+}
+
+/** Encerra o atalho global e a janelinha (ao sair do Voz). */
+function disposeDictate(): void {
+  if (miniTimer) {
+    clearInterval(miniTimer);
+    miniTimer = undefined;
+  }
+  if (miniErrorTimer) {
+    clearTimeout(miniErrorTimer);
+    miniErrorTimer = undefined;
+  }
+  if (miniWin && !miniWin.isDestroyed()) miniWin.destroy();
+  miniWin = undefined;
+  if (globalShortcut) {
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      /* já liberado */
+    }
+  }
+  registeredShortcut = '';
+}
+
 function handlers(): Record<string, (input: Input) => unknown> {
   return {
     state: () => appState(),
@@ -841,6 +1292,9 @@ function handlers(): Record<string, (input: Input) => unknown> {
     cancel: () => cancel(),
     transcribe: (input) => transcribe(input),
     'transcribe-cancel': () => transcribeCancel(),
+    'dictate-transcribe': (input) => dictateTranscribe(input),
+    'dictate-state': (input) => dictateState(input),
+    'dictate-result': (input) => dictateResult(input),
     'read-audio': (input) => readAudio(input),
     'save-wav': (input) => saveWav(input),
     'open-out-dir': (input) => openOutDir(input),
@@ -1043,6 +1497,31 @@ async function createWindow(): Promise<void> {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  // Microfone (ditado) e escrita na área de transferência (Copiar) liberados só
+  // para a própria janela do Voz; qualquer outra origem ou permissão é negada.
+  // No Electron 45.4.1, `navigator.clipboard.writeText` pede `clipboard-read`
+  // (além do `clipboard-sanitized-write` de outras versões); liberar os dois
+  // nomes mantém o Copiar funcionando sem abrir a permissão a outras origens.
+  const permissionAllowed = (contents: Electron.WebContents | null, permission: string): boolean =>
+    Boolean(
+      win &&
+        !win.isDestroyed() &&
+        contents === win.webContents &&
+        (permission === 'media' ||
+          permission === 'clipboard-read' ||
+          permission === 'clipboard-sanitized-write'),
+    );
+  // A sessão existe sempre no Electron real; a guarda mantém o teste de unidade
+  // do main (dublê sem `session`) funcionando.
+  const webSession = win.webContents.session;
+  if (webSession) {
+    webSession.setPermissionRequestHandler((contents, permission, callback) => {
+      callback(permissionAllowed(contents, permission));
+    });
+    webSession.setPermissionCheckHandler((contents, permission) =>
+      permissionAllowed(contents, permission),
+    );
+  }
   win.on('close', (event) => {
     void onWindowClose(event);
   });
@@ -1081,6 +1560,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     registerHandlers();
     await createWindow();
+    applyDictateShortcut();
     ensureProbe();
     scheduleUpdates();
     void applyArgs(parseArgs(process.argv));

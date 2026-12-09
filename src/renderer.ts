@@ -68,8 +68,12 @@ interface AppConfig {
   updateCheck: boolean;
   whisperExe: string;
   whisperModel: string;
+  whisperServer: string;
   whisperLang: 'pt' | 'auto';
   whisperSrt: boolean;
+  whisperDevice: 'gpu' | 'cpu';
+  dictateShortcut: string;
+  dictatePaste: boolean;
 }
 
 interface AppDefaults {
@@ -91,6 +95,8 @@ interface AppState {
   maxChars: number;
   /** Disponibilidade do motor de transcrição, avaliada no processo principal. */
   whisper: { available: boolean; reason: string | null };
+  /** Estado do atalho global do ditado e da opção de colar. */
+  dictate: { shortcut: string; registered: boolean; paste: boolean; warning: string | null };
 }
 
 interface RunnerResult {
@@ -150,6 +156,10 @@ interface VozApi {
   ): Promise<{ ok: true; data: T } | { ok: false; message: string }>;
   onProgress(listener: (progress: ProgressInfo) => void): void;
   onTranscribeProgress(listener: (progress: TranscribeProgressInfo) => void): void;
+  onDictateToggle(listener: () => void): void;
+  onDictateShortcut(
+    listener: (info: { accelerator: string; registered: boolean; warning: string | null }) => void,
+  ): void;
   onWarning(listener: (text: string) => void): void;
   onEngines(listener: (engines: EngineInfo[]) => void): void;
   onResources(listener: (resources: ResourceState) => void): void;
@@ -185,6 +195,12 @@ let audioQueue: string[] = [];
 let transcripts: TranscribeResultInfo[] = [];
 /** Há uma transcrição em andamento. */
 let transcribing = false;
+
+/** Há uma gravação de ditado em andamento. */
+let dictating = false;
+
+/** Resultado da última colagem do ditado ('pasted' | 'copied' | 'kept' | 'skipped'). */
+let lastDictatePaste: 'pasted' | 'copied' | 'kept' | 'skipped' | null = null;
 
 /** Plano da fita de trechos: motores na ordem e quantos trechos cada um gera. */
 let ribbonPlan: { engines: string[]; chunks: number[]; total: number } | null = null;
@@ -386,7 +402,7 @@ async function updateEstimate(): Promise<void> {
 function updateButtons(): void {
   const text = field<HTMLTextAreaElement>('text').value;
   const hasWork = queue.length > 0 || (text.trim().length > 0 && text.length <= maxChars());
-  const ready = !busy && !transcribing && enginesReady() && hasWork;
+  const ready = !busy && !transcribing && !dictationActive() && enginesReady() && hasWork;
   const generate = field<HTMLButtonElement>('generate');
   generate.disabled = !ready;
   generate.textContent = busy ? 'Gerando…' : 'Gerar áudio';
@@ -401,6 +417,7 @@ function setBusy(next: boolean): void {
   busy = next;
   updateButtons();
   updateTranscribeButtons();
+  updateDictateButtons();
 }
 
 function updateVoiceOutroVisibility(): void {
@@ -555,6 +572,7 @@ function fillConfig(): void {
   field<HTMLInputElement>('out-dir').value = config.outDir;
   field<HTMLInputElement>('cfg-whisper-exe').value = config.whisperExe;
   field<HTMLInputElement>('cfg-whisper-model').value = config.whisperModel;
+  field<HTMLInputElement>('cfg-whisper-server').value = config.whisperServer;
   const voice = field<HTMLSelectElement>('voice');
   if (Array.from(voice.options).some((item) => item.value === config.voice)) {
     voice.value = config.voice;
@@ -563,9 +581,23 @@ function fillConfig(): void {
   field<HTMLInputElement>('update-check').checked = config.updateCheck;
   field<HTMLSelectElement>('whisper-lang').value = config.whisperLang;
   field<HTMLInputElement>('whisper-srt').checked = config.whisperSrt;
+  field<HTMLSelectElement>('whisper-device').value = config.whisperDevice;
+  field<HTMLInputElement>('dictate-shortcut').value = config.dictateShortcut;
+  field<HTMLInputElement>('dictate-paste').checked = config.dictatePaste;
+  renderDictateShortcut(state.dictate);
   if (!field<HTMLInputElement>('paste-name').value) field<HTMLInputElement>('paste-name').value = 'voz';
   updateVoiceOutroVisibility();
   updateTranscribeButtons();
+}
+
+/**
+ * Nota do atalho do ditado nas Configurações: some quando o atalho está
+ * registrado e vira aviso quando ele já está em uso por outro programa.
+ */
+function renderDictateShortcut(info: { warning: string | null }): void {
+  const note = field('dictate-shortcut-note');
+  note.hidden = !info.warning;
+  note.textContent = info.warning ?? '';
 }
 
 async function loadState(): Promise<void> {
@@ -793,7 +825,7 @@ function whisperUnavailableReason(): string {
 
 /** Habilita/desabilita Transcrever e Cancelar e mostra a razão quando bloqueado. */
 function updateTranscribeButtons(): void {
-  const pronto = !transcribing && !busy && whisperReady() && audioQueue.length > 0;
+  const pronto = !transcribing && !busy && !dictationActive() && whisperReady() && audioQueue.length > 0;
   const botao = field<HTMLButtonElement>('transcribe');
   botao.disabled = !pronto;
   botao.textContent = transcribing ? 'Transcrevendo…' : 'Transcrever';
@@ -801,6 +833,7 @@ function updateTranscribeButtons(): void {
   let razao = '';
   if (audioQueue.length === 0) razao = 'Escolha um ou mais áudios para transcrever.';
   else if (!whisperReady()) razao = whisperUnavailableReason();
+  else if (dictationActive()) razao = 'Aguarde o ditado terminar.';
   else if (busy) razao = 'Aguarde a geração terminar.';
   field('transcribe-note').textContent = transcribing ? '' : razao;
 }
@@ -921,11 +954,12 @@ function setTranscribing(next: boolean): void {
   transcribing = next;
   updateButtons();
   updateTranscribeButtons();
+  updateDictateButtons();
 }
 
 /** Roda a transcrição para `files`; a fila da aba nunca é alterada aqui. */
 async function runTranscription(files: string[]): Promise<void> {
-  if (transcribing || busy) return;
+  if (transcribing || busy || dictationActive()) return;
   transcripts = [];
   renderTranscripts();
   clearNotice();
@@ -968,12 +1002,330 @@ async function saveWhisperOptions(): Promise<void> {
   const patch = {
     whisperLang: field<HTMLSelectElement>('whisper-lang').value,
     whisperSrt: field<HTMLInputElement>('whisper-srt').checked,
+    whisperDevice: field<HTMLSelectElement>('whisper-device').value,
   };
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
   } catch (err) {
     setStatus(message(err), true);
   }
+}
+
+// --- Ditado ----------------------------------------------------------------
+
+/** Duração máxima de um ditado (5 min); ao atingir, para e transcreve. */
+const MAX_DICTATION_MS = 5 * 60 * 1000;
+/** Intervalo do relógio do ditado na tela (ms). */
+const DICTATE_TICK_MS = 250;
+
+/** Captura de microfone em andamento. */
+interface DictationRecorder {
+  /** Encerra a captura e devolve as amostras mono e a taxa de amostragem. */
+  stop(): Promise<{ samples: Float32Array; sampleRate: number }>;
+  /** Libera o microfone sem transcrever. */
+  cancel(): void;
+}
+
+/** Relógio em ms; injetável no smoke para testar o limite de 5 min. */
+let dictateNow: () => number = () => Date.now();
+/** Abre o microfone; injetável no smoke (`getUserMedia` simulado). */
+let dictateGetUserMedia: (constraints: MediaStreamConstraints) => Promise<MediaStream> =
+  (constraints) => navigator.mediaDevices.getUserMedia(constraints);
+/** Cria o gravador a partir do stream; injetável no smoke (áudio simulado). */
+let dictateNewRecorder: (stream: MediaStream) => DictationRecorder = createDictationRecorder;
+
+let dictateStartedAt = 0;
+let dictateTimer: number | undefined;
+let dictateRecorder: DictationRecorder | null = null;
+/** Reserva o ditado enquanto o microfone não chega (bloqueia gerar/transcrever). */
+let dictateStarting = false;
+/** Está parando e transcrevendo; mantém o bloqueio até o `finally`. */
+let dictateStopping = false;
+/** Invalida um início cancelado antes de o microfone atrasado chegar. */
+let dictateStartToken = 0;
+
+/**
+ * Há ditado ativo em alguma fase: pedindo o microfone (`dictateStarting`),
+ * gravando (`dictating`) ou transcrevendo depois da parada (`dictateStopping`).
+ * Nessas fases, gerar e transcrever arquivos ficam bloqueados.
+ */
+function dictationActive(): boolean {
+  return dictateStarting || dictating || dictateStopping;
+}
+
+/**
+ * Gravador com Web Audio: junta blocos de Float32 do microfone. O processador
+ * vai para um ganho zero antes do destino, sem realimentar o alto-falante.
+ */
+function createDictationRecorder(stream: MediaStream): DictationRecorder {
+  const context = new AudioContext();
+  const source = context.createMediaStreamSource(stream);
+  const processor = context.createScriptProcessor(4096, 1, 1);
+  const mute = context.createGain();
+  mute.gain.value = 0;
+  const blocks: Float32Array[] = [];
+  processor.onaudioprocess = (event) => {
+    blocks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+  };
+  source.connect(processor);
+  processor.connect(mute);
+  mute.connect(context.destination);
+  const release = (): void => {
+    processor.disconnect();
+    source.disconnect();
+    mute.disconnect();
+    stream.getTracks().forEach((track) => track.stop());
+  };
+  return {
+    async stop() {
+      const sampleRate = context.sampleRate;
+      release();
+      await context.close();
+      let total = 0;
+      for (const block of blocks) total += block.length;
+      const samples = new Float32Array(total);
+      let offset = 0;
+      for (const block of blocks) {
+        samples.set(block, offset);
+        offset += block.length;
+      }
+      return { samples, sampleRate };
+    },
+    cancel() {
+      release();
+      void context.close();
+    },
+  };
+}
+
+/** Mostra o botão (Gravar/Parar/Transcrevendo…) e o relógio do ditado. */
+function renderDictation(): void {
+  const button = field<HTMLButtonElement>('dictate-toggle');
+  if (dictateStopping) {
+    button.textContent = 'Transcrevendo…';
+    button.setAttribute('aria-pressed', 'false');
+    field('dictate-timer').textContent = clock(0);
+    return;
+  }
+  button.textContent = dictating ? '■ Parar' : '● Gravar';
+  button.setAttribute('aria-pressed', String(dictating));
+  field('dictate-timer').textContent = clock(
+    dictating ? (dictateNow() - dictateStartedAt) / 1000 : 0,
+  );
+}
+
+/** Atualiza o relógio e para sozinho ao atingir o limite de 5 min. */
+function updateDictateTimer(): void {
+  if (!dictating) return;
+  const elapsedMs = dictateNow() - dictateStartedAt;
+  field('dictate-timer').textContent = clock(elapsedMs / 1000);
+  if (elapsedMs >= MAX_DICTATION_MS) void stopDictation();
+}
+
+/** Habilita/desabilita os controles do ditado conforme o estado. */
+function updateDictateButtons(): void {
+  // Na parada/transcrição fica desabilitado; ao reservar o microfone segue
+  // clicável para o segundo toque cancelar.
+  field<HTMLButtonElement>('dictate-toggle').disabled =
+    dictateStopping || (!dictationActive() && (busy || transcribing));
+  const text = field<HTMLTextAreaElement>('dictate-text').value.trim();
+  field<HTMLButtonElement>('dictate-copy').disabled = !text;
+  field<HTMLButtonElement>('dictate-to-speak').disabled = !text;
+}
+
+/** Libera a reserva do microfone (sem invalidar tokens) e atualiza os controles. */
+function releaseDictateStart(): void {
+  dictateStarting = false;
+  renderDictation();
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+}
+
+/** Abre o microfone e começa a gravar; falhas viram aviso na tela. */
+async function startDictation(): Promise<void> {
+  if (dictationActive()) return;
+  if (busy || transcribing) {
+    setStatus('Aguarde a geração ou a transcrição terminar.', true);
+    return;
+  }
+  // Reserva a exclusão antes do `await`: gerar/transcrever ficam bloqueados e um
+  // segundo toque cancela, em vez de abrir outra solicitação de microfone.
+  dictateStarting = true;
+  const token = ++dictateStartToken;
+  renderDictation();
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+  let stream: MediaStream;
+  try {
+    stream = await dictateGetUserMedia({ audio: true });
+  } catch {
+    if (token !== dictateStartToken) return; // início cancelado: ignora a falha
+    releaseDictateStart();
+    setStatus('Microfone indisponível', true);
+    // Minimizado, a faixa da janela não aparece: o principal mostra na janelinha.
+    await notifyDictateResult({ notice: 'Microfone indisponível' });
+    return;
+  }
+  // Revalida ao receber o microfone: o início pode ter sido cancelado (segunda
+  // pressão) ou outro bloqueio pode ter surgido enquanto ele não chegava.
+  if (token !== dictateStartToken || !dictateStarting || busy || transcribing) {
+    stream.getTracks().forEach((track) => track.stop());
+    if (token === dictateStartToken) releaseDictateStart();
+    return;
+  }
+  try {
+    dictateRecorder = dictateNewRecorder(stream);
+  } catch {
+    stream.getTracks().forEach((track) => track.stop());
+    releaseDictateStart();
+    setStatus('Microfone indisponível', true);
+    await notifyDictateResult({ notice: 'Microfone indisponível' });
+    return;
+  }
+  dictateStarting = false;
+  dictating = true;
+  dictateStartedAt = dictateNow();
+  lastDictatePaste = null;
+  // Avisa o principal para a janelinha do ditado (quando o Voz está minimizado).
+  void invoke('dictate-state', { active: true }).catch(() => undefined);
+  renderDictation();
+  if (dictateTimer !== undefined) window.clearInterval(dictateTimer);
+  dictateTimer = window.setInterval(updateDictateTimer, DICTATE_TICK_MS);
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+}
+
+/**
+ * Avisa o principal do texto ditado: ele decide colar no app em uso (quando o
+ * Voz não está em foco e a opção está ligada) e mostra, com o Voz minimizado,
+ * erros e avisos na janelinha flutuante por 3 s. Guarda o que aconteceu e avisa
+ * quando não deu para colar ("Texto copiado; cole com Ctrl+V") ou quando a área
+ * de transferência foi preservada por segurança ("Texto no Voz; …").
+ */
+async function notifyDictateResult(payload: {
+  text?: string;
+  error?: string;
+  notice?: string;
+}): Promise<void> {
+  try {
+    const result = await invoke<{ status: 'pasted' | 'copied' | 'kept' | 'skipped' }>(
+      'dictate-result',
+      payload,
+    );
+    lastDictatePaste = result.status;
+    if (result.status === 'copied') setStatus('Texto copiado; cole com Ctrl+V');
+    else if (result.status === 'kept')
+      setStatus('Texto no Voz; não deu para colar sem perder sua área de transferência');
+  } catch {
+    lastDictatePaste = null;
+  }
+}
+
+/** Para a gravação, transcreve o WAV e mostra o texto no bloco Ditado. */
+async function stopDictation(): Promise<void> {
+  if (!dictating || dictateStopping) return;
+  // Mantém o bloqueio (dictateStopping) durante a parada e a inferência para
+  // gerar/transcrever não disputarem a trava; só o `finally` libera.
+  dictateStopping = true;
+  if (dictateTimer !== undefined) {
+    window.clearInterval(dictateTimer);
+    dictateTimer = undefined;
+  }
+  const recorder = dictateRecorder;
+  dictateRecorder = null;
+  dictating = false;
+  // Esconde a janelinha do ditado: acabou a gravação.
+  void invoke('dictate-state', { active: false }).catch(() => undefined);
+  renderDictation();
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+  try {
+    if (!recorder) return;
+    const { samples, sampleRate } = await recorder.stop();
+    const wav = encodeWav16k(samples, sampleRate);
+    const result = await invoke<{ text: string; elapsedSec: number }>('dictate-transcribe', { wav });
+    const text = (result.text || '').trim();
+    field<HTMLTextAreaElement>('dictate-text').value = text;
+    if (text) setStatus('Ditado concluído em ' + clock(result.elapsedSec) + '.');
+    else {
+      // Sem texto não há o que colar, mas o principal precisa mostrar "Não ouvi
+      // nada" na janelinha quando o Voz está minimizado.
+      setStatus('Não ouvi nada');
+      await notifyDictateResult({ notice: 'Não ouvi nada' });
+      return;
+    }
+    // Cola no app em uso quando o Voz não está em foco; com o Voz em foco, o
+    // texto fica só no bloco Ditado.
+    await notifyDictateResult({ text });
+  } catch (err) {
+    setStatus(message(err), true);
+    await notifyDictateResult({ error: message(err) });
+  } finally {
+    dictateStopping = false;
+    renderDictation();
+    updateButtons();
+    updateTranscribeButtons();
+    updateDictateButtons();
+  }
+}
+
+/** Cancela a gravação em curso e libera o microfone (ao sair do Voz). */
+function cancelDictation(): void {
+  if (!dictating && !dictateStarting && !dictateRecorder) return;
+  // Cancela também um início pendente, invalidando o token para descartar o
+  // microfone que ainda vai chegar.
+  if (dictateStarting) {
+    dictateStartToken += 1;
+    dictateStarting = false;
+  }
+  dictating = false;
+  // Esconde a janelinha do ditado (cancelamento).
+  void invoke('dictate-state', { active: false }).catch(() => undefined);
+  if (dictateTimer !== undefined) {
+    window.clearInterval(dictateTimer);
+    dictateTimer = undefined;
+  }
+  const recorder = dictateRecorder;
+  dictateRecorder = null;
+  recorder?.cancel();
+  renderDictation();
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+}
+
+/** Alterna gravar/parar: usado pelo botão e pelo atalho global. */
+function toggleDictation(): void {
+  if (dictating) void stopDictation();
+  else if (dictateStarting) cancelDictation();
+  else void startDictation();
+}
+
+/** Copia o texto ditado para a área de transferência. */
+async function copyDictation(button: HTMLButtonElement): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(field<HTMLTextAreaElement>('dictate-text').value);
+    button.textContent = 'Copiado';
+    window.setTimeout(() => {
+      button.textContent = 'Copiar';
+    }, 1500);
+  } catch (err) {
+    setStatus(message(err), true);
+  }
+}
+
+/** Leva o texto ditado para a caixa da aba Falar. */
+function dictateToSpeak(): void {
+  const text = field<HTMLTextAreaElement>('dictate-text').value;
+  if (!text.trim()) return;
+  const target = field<HTMLTextAreaElement>('text');
+  target.value = text;
+  target.dispatchEvent(new Event('input'));
+  selectTab('falar');
 }
 
 async function openTexts(): Promise<void> {
@@ -991,6 +1343,10 @@ async function openTexts(): Promise<void> {
 }
 
 async function runGeneration(): Promise<void> {
+  if (dictationActive()) {
+    setStatus('Pare o ditado antes de gerar.', true);
+    return;
+  }
   const text = field<HTMLTextAreaElement>('text').value;
   let jobs: QueueItem[];
   let mode: 'paste' | 'queue';
@@ -1079,6 +1435,9 @@ async function saveSettings(): Promise<void> {
     updateCheck: field<HTMLInputElement>('update-check').checked,
     whisperLang: field<HTMLSelectElement>('whisper-lang').value,
     whisperSrt: field<HTMLInputElement>('whisper-srt').checked,
+    whisperDevice: field<HTMLSelectElement>('whisper-device').value,
+    dictateShortcut: value('dictate-shortcut'),
+    dictatePaste: field<HTMLInputElement>('dictate-paste').checked,
   };
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
@@ -1185,6 +1544,12 @@ function wire(): void {
   field('open-texts').addEventListener('click', () => void openTexts());
   wireTabs();
   field('open-audio').addEventListener('click', () => void openAudio());
+  field('dictate-toggle').addEventListener('click', toggleDictation);
+  field('dictate-copy').addEventListener('click', () =>
+    void copyDictation(field<HTMLButtonElement>('dictate-copy')),
+  );
+  field('dictate-to-speak').addEventListener('click', dictateToSpeak);
+  window.addEventListener('beforeunload', () => cancelDictation());
   field('transcribe').addEventListener('click', () => void runTranscription(audioQueue.slice()));
   field('transcribe-cancel').addEventListener('click', () => {
     field('transcribe-progress').textContent = 'Cancelando…';
@@ -1192,6 +1557,7 @@ function wire(): void {
   });
   field('whisper-lang').addEventListener('change', () => void saveWhisperOptions());
   field('whisper-srt').addEventListener('change', () => void saveWhisperOptions());
+  field('whisper-device').addEventListener('change', () => void saveWhisperOptions());
   field('open-settings').addEventListener('click', () => setSettingsOpen(true));
   field('close-settings').addEventListener('click', () => setSettingsOpen(false));
   // Esc e clique fora fecham pelo closedby="any"; o foco volta ao ⚙.
@@ -1257,6 +1623,7 @@ function wire(): void {
   bindPick('pick-python', 'exe', 'python', 'cfg-python');
   bindPick('pick-whisper-exe', 'exe', 'whisperExe', 'cfg-whisper-exe');
   bindPick('pick-whisper-model', 'any', 'whisperModel', 'cfg-whisper-model');
+  bindPick('pick-whisper-server', 'exe', 'whisperServer', 'cfg-whisper-server');
 }
 
 window.voz.onProgress((progress) => {
@@ -1290,6 +1657,18 @@ window.voz.onTranscribeProgress((progress) => {
   field('transcribe-progress').textContent =
     'arquivo ' + progress.fileIndex + ' de ' + progress.files + ' · ' + progress.percent +
     '% · ' + clock(progress.elapsedSec);
+});
+
+/** O atalho global alterna gravar/parar pelo evento IPC `dictate-toggle`. */
+window.voz.onDictateToggle(() => toggleDictation());
+
+/** O principal informa se o atalho configurado está registrado (ou em uso). */
+window.voz.onDictateShortcut((info) => {
+  if (!state) return;
+  state.dictate.shortcut = info.accelerator;
+  state.dictate.registered = info.registered;
+  state.dictate.warning = info.warning;
+  renderDictateShortcut(state.dictate);
 });
 
 window.voz.onWarning((text) => showWarning(text));
@@ -1349,6 +1728,8 @@ async function init(): Promise<void> {
   renderResults();
   renderAudioQueue();
   renderTranscripts();
+  renderDictation();
+  updateDictateButtons();
   updateEstimate();
   try {
     await loadState();

@@ -89,6 +89,8 @@ interface AppState {
   busy: boolean;
   platform: string;
   maxChars: number;
+  /** Disponibilidade do motor de transcrição, avaliada no processo principal. */
+  whisper: { available: boolean; reason: string | null };
 }
 
 interface RunnerResult {
@@ -779,13 +781,14 @@ function wireTabs(): void {
 
 // --- Transcrever -----------------------------------------------------------
 
-/** `true` quando o `whisper-cli` e o modelo estão configurados. */
+/** `true` quando o processo principal confirma `whisper-cli` e modelo no disco. */
 function whisperReady(): boolean {
-  return Boolean(state?.config.whisperExe && state?.config.whisperModel);
+  return state?.whisper.available === true;
 }
 
+/** Razão curta, vinda do processo principal, pela qual a transcrição está bloqueada. */
 function whisperUnavailableReason(): string {
-  return 'Configure o whisper-cli e o modelo em Configurações.';
+  return state?.whisper.reason ?? 'Configure o whisper-cli e o modelo em Configurações.';
 }
 
 /** Habilita/desabilita Transcrever e Cancelar e mostra a razão quando bloqueado. */
@@ -796,9 +799,9 @@ function updateTranscribeButtons(): void {
   botao.textContent = transcribing ? 'Transcrevendo…' : 'Transcrever';
   field<HTMLButtonElement>('transcribe-cancel').disabled = !transcribing;
   let razao = '';
-  if (!whisperReady()) razao = whisperUnavailableReason();
+  if (audioQueue.length === 0) razao = 'Escolha um ou mais áudios para transcrever.';
+  else if (!whisperReady()) razao = whisperUnavailableReason();
   else if (busy) razao = 'Aguarde a geração terminar.';
-  else if (audioQueue.length === 0) razao = 'Escolha um ou mais áudios para transcrever.';
   field('transcribe-note').textContent = transcribing ? '' : razao;
 }
 
@@ -1053,6 +1056,22 @@ function listAudioFor(out: string): HTMLAudioElement | null {
   return null;
 }
 
+/**
+ * Relê no processo principal a disponibilidade do Whisper (existência do
+ * `whisper-cli` e do modelo) e recalcula os botões. Os caminhos são gravados
+ * pelos diálogos no principal; o renderizador não toca no disco, então precisa
+ * perguntar de novo depois de salvar.
+ */
+async function refreshWhisperState(): Promise<void> {
+  try {
+    const fresh = await invoke<AppState>('state');
+    if (state) state.whisper = fresh.whisper;
+  } catch {
+    /* sem leitura: mantém o estado atual e não trava a tela */
+  }
+  updateTranscribeButtons();
+}
+
 async function saveSettings(): Promise<void> {
   const patch = {
     voice: field<HTMLSelectElement>('voice').value,
@@ -1064,9 +1083,10 @@ async function saveSettings(): Promise<void> {
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
     // O `save-config` devolve o config do processo principal, com os caminhos do
-    // Whisper que os diálogos gravaram lá. Recalcula os botões para o Transcrever
-    // refletir o novo estado (ex.: caminhos antes vazios, agora definidos).
-    updateTranscribeButtons();
+    // Whisper que os diálogos gravaram lá. A disponibilidade é reavaliada no
+    // principal (existência no disco) e recalculada aqui (ex.: caminhos antes
+    // vazios, agora definidos; ou preenchidos, mas inexistentes).
+    await refreshWhisperState();
     setStatus('Configurações salvas.');
   } catch (err) {
     setStatus(message(err), true);

@@ -102,3 +102,22 @@ export function defaultWhisperPaths(platform: string): { exe: string; model: str
   }
   return { exe: '', model: '' };
 }
+
+/**
+ * Razão pela qual a transcrição está indisponível, ou `null` quando o
+ * `whisper-cli` e o modelo existem no disco. Caminhos vazios ou apontando para
+ * arquivo inexistente viram razão curta e humana exibida na tela. `exists`
+ * permite testar sem tocar no disco.
+ */
+export function whisperUnavailableReason(
+  exe: string,
+  model: string,
+  exists: (file: string) => boolean,
+): string | null {
+  if (!exe && !model) return 'Configure o whisper-cli e o modelo em Configurações.';
+  if (!exe) return 'Configure o whisper-cli em Configurações.';
+  if (!model) return 'Configure o modelo do Whisper em Configurações.';
+  if (!exists(exe)) return 'whisper-cli não encontrado no caminho configurado.';
+  if (!exists(model)) return 'Modelo do Whisper não encontrado no caminho configurado.';
+  return null;
+}

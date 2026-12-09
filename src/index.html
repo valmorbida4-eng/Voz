@@ -23,6 +23,11 @@
 <main>
   <div id="notice" class="notice" role="status" hidden></div>
 
+  <div id="resource-band" class="resource-band" role="status" hidden>
+    <span class="resource-band-icon" aria-hidden="true">⚠</span>
+    <span id="resource-band-text"></span>
+  </div>
+
   <div class="tabs" role="tablist" aria-label="Seções do Voz">
     <button id="tab-falar" class="tab" type="button" role="tab" aria-selected="true" aria-controls="panel-falar" tabindex="0">Falar</button>
     <button id="tab-transcrever" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-transcrever" tabindex="-1">Transcrever</button>
@@ -48,10 +53,6 @@
     </div>
     <p id="engine-note" class="muted"></p>
     <p id="memory-line" class="muted">Memória: verificando…</p>
-    <div id="resource-band" class="resource-band" role="status" hidden>
-      <span class="resource-band-icon" aria-hidden="true">⚠</span>
-      <span id="resource-band-text"></span>
-    </div>
     <p id="voice-outro-label" class="row" hidden>
       <span class="muted">Arquivo de voz escolhido: <span id="voice-outro"></span></span>
       <button id="pick-voice" type="button">Escolher WAV</button>

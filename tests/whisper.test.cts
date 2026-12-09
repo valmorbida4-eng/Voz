@@ -11,6 +11,7 @@ const {
   isSupportedAudio,
   uniqueOutBase,
   defaultWhisperPaths,
+  whisperUnavailableReason,
 } = require('../build/whisper');
 
 const base = {
@@ -83,4 +84,34 @@ test('defaultWhisperPaths traz os padrões do Windows e vazio no Linux', () => {
     model: 'C:\\models\\whisper\\ggml-large-v3-turbo.bin',
   });
   assert.deepStrictEqual(defaultWhisperPaths('linux'), { exe: '', model: '' });
+});
+
+test('whisperUnavailableReason orienta configurar quando faltam caminhos', () => {
+  assert.strictEqual(
+    whisperUnavailableReason('', '', () => false),
+    'Configure o whisper-cli e o modelo em Configurações.',
+  );
+  assert.strictEqual(
+    whisperUnavailableReason('w', '', () => false),
+    'Configure o modelo do Whisper em Configurações.',
+  );
+  assert.strictEqual(
+    whisperUnavailableReason('', 'm', () => false),
+    'Configure o whisper-cli em Configurações.',
+  );
+});
+
+test('whisperUnavailableReason acusa caminho preenchido mas inexistente', () => {
+  assert.strictEqual(
+    whisperUnavailableReason('w', 'm', () => false),
+    'whisper-cli não encontrado no caminho configurado.',
+  );
+  assert.strictEqual(
+    whisperUnavailableReason('w', 'm', (file) => file === 'w'),
+    'Modelo do Whisper não encontrado no caminho configurado.',
+  );
+});
+
+test('whisperUnavailableReason devolve null quando o executável e o modelo existem', () => {
+  assert.strictEqual(whisperUnavailableReason('w', 'm', () => true), null);
 });

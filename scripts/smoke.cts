@@ -407,6 +407,33 @@ require("../build/main.js");
     assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
     assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('Escolha')"));
 
+    // O diagnóstico de memória (faixa compartilhada) aparece na aba Transcrever,
+    // sem depender dos controles da aba Falar (issue 2).
+    sendResources({
+      ram: { free: 16 * GIB, total: 32 * GIB },
+      vram: { free: 1 * GIB, total: 8 * GIB },
+      engines: [],
+      check: {
+        level: "insuficiente",
+        mensagens: ["A GPU tem 1 GB livres e o Whisper precisa de cerca de 2 GB. Feche o que usa a GPU."],
+      },
+    });
+    await waitFor("document.querySelector('#resource-band').hidden === false");
+    assert.ok(await execute("document.querySelector('#resource-band-text').textContent.includes('Whisper')"));
+    // A faixa é compartilhada: continua à vista ao voltar para a aba Falar.
+    await execute("document.querySelector('#tab-falar').click()");
+    await waitFor("document.querySelector('#panel-falar').hidden === false");
+    assert.equal(await execute("document.querySelector('#resource-band').hidden"), false);
+    sendResources({
+      ram: { free: 16 * GIB, total: 32 * GIB },
+      vram: { free: 8 * GIB, total: 8 * GIB },
+      engines: [],
+      check: { level: "ok", mensagens: [] },
+    });
+    await waitFor("document.querySelector('#resource-band').hidden === true");
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+
     // Abrir arquivos adiciona à fila; cada item tem × removível.
     const audioA = path.join(directory, "reuniao.m4a");
     const audioB = path.join(directory, "saida-voz.wav");
@@ -419,6 +446,13 @@ require("../build/main.js");
     assert.ok(await execute("document.querySelector('#audio-queue').textContent.includes('reuniao.m4a')"));
     assert.ok(await execute("document.querySelector('#audio-queue').textContent.includes('saida-voz.wav')"));
     assert.equal(await execute("document.querySelectorAll('#audio-queue .tag button').length"), 2);
+    // Caminhos preenchidos, mas inexistentes (state.whisper), mantêm o
+    // Transcrever desabilitado com a razão visível — mesmo com áudio na fila;
+    // quando o motor está disponível, libera (issue 1).
+    await execute("state.whisper = { available: false, reason: 'whisper-cli não encontrado no caminho configurado.' }; updateTranscribeButtons(); true");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('não encontrado')"));
+    await execute("state.whisper = { available: true, reason: null }; updateTranscribeButtons(); true");
     assert.equal(await execute("document.querySelector('#transcribe').disabled"), false);
     await execute("document.querySelector('#audio-queue .tag button').click()");
     await waitFor("document.querySelectorAll('#audio-queue .tag').length === 1");
@@ -449,29 +483,38 @@ require("../build/main.js");
       ["Copiar", "Abrir pasta", "Copiar", "Abrir pasta"],
     );
 
-    // Motor não configurado: Transcrever desabilitado com a razão.
-    await execute("window.__whisperExe = state.config.whisperExe; state.config.whisperExe = ''; updateTranscribeButtons(); true");
-    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
-    assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('whisper-cli')"));
-    await execute("state.config.whisperExe = window.__whisperExe; updateTranscribeButtons(); true");
-    assert.equal(await execute("document.querySelector('#transcribe').disabled"), false);
-
-    // Configurar o Whisper pela tela sincroniza o estado e recalcula os botões:
-    // com áudio na fila e caminhos inicialmente vazios, salvar uma configuração
-    // válida libera o Transcrever (issue 1). O diálogo é substituído.
+    // Configurar o Whisper pela tela reavalia a disponibilidade no processo
+    // principal e recalcula os botões: com áudio na fila, escolher o executável
+    // e o modelo (arquivos de teste) e salvar libera o Transcrever; apagar o
+    // modelo e salvar de novo volta a bloquear com a razão (issue 1).
     const fakeWhisper = path.join(directory, "whisper-cli.exe");
-    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [fakeWhisper]});
+    const fakeModel = path.join(directory, "ggml-teste.bin");
+    fs.writeFileSync(fakeWhisper, Buffer.alloc(0));
+    fs.writeFileSync(fakeModel, Buffer.alloc(0));
     await execute("document.querySelector('#open-settings').click()");
     await waitFor("document.querySelector('#settings-overlay').open === true");
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [fakeWhisper]});
     await execute("document.querySelector('#pick-whisper-exe').click()");
     await waitFor(`document.querySelector('#cfg-whisper-exe').value === ${JSON.stringify(fakeWhisper)}`);
-    // Estado inicial com os caminhos vazios deixa o Transcrever desabilitado.
-    await execute("state.config.whisperExe = ''; state.config.whisperModel = ''; updateTranscribeButtons(); true");
-    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [fakeModel]});
+    await execute("document.querySelector('#pick-whisper-model').click()");
+    await waitFor(`document.querySelector('#cfg-whisper-model').value === ${JSON.stringify(fakeModel)}`);
     await execute("document.querySelector('#save-config').click()");
-    await waitFor("document.querySelector('#notice').textContent === 'Configurações salvas.'");
+    await waitFor(`state.config.whisperModel === ${JSON.stringify(fakeModel)} && state.whisper.available === true`);
     assert.equal(await execute("state.config.whisperExe"), fakeWhisper, "salvar precisa sincronizar state.config");
     assert.equal(await execute("document.querySelector('#transcribe').disabled"), false, "salvar precisa recalcular os botões");
+
+    // Caminho preenchido, mas inexistente: some o modelo e salvar de novo.
+    fs.rmSync(fakeModel);
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor("state.whisper.available === false");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('Modelo do Whisper não encontrado')"));
+    // Recria o modelo e salva; o atalho adiante exige o motor disponível.
+    fs.writeFileSync(fakeModel, Buffer.alloc(0));
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor("state.whisper.available === true");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), false);
     await execute("document.querySelector('#close-settings').click()");
     await waitFor("document.querySelector('#settings-overlay').open === false");
 

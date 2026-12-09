@@ -408,7 +408,11 @@ require("../build/main.js");
     assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('Escolha')"));
 
     // O diagnóstico de memória (faixa compartilhada) aparece na aba Transcrever,
-    // sem depender dos controles da aba Falar (issue 2).
+    // sem depender dos controles da aba Falar (issue 2). A visibilidade é
+    // aferida de fato (getClientRects), não só o atributo `hidden`: uma faixa
+    // dentro do painel Falar oculto teria `hidden === false` mesmo invisível.
+    const bandVisivel = "(() => { const b = document.querySelector('#resource-band'); return !!b && b.getClientRects().length > 0; })()";
+    const bandOculta = "(() => { const b = document.querySelector('#resource-band'); return !b || b.getClientRects().length === 0; })()";
     sendResources({
       ram: { free: 16 * GIB, total: 32 * GIB },
       vram: { free: 1 * GIB, total: 8 * GIB },
@@ -418,19 +422,19 @@ require("../build/main.js");
         mensagens: ["A GPU tem 1 GB livres e o Whisper precisa de cerca de 2 GB. Feche o que usa a GPU."],
       },
     });
-    await waitFor("document.querySelector('#resource-band').hidden === false");
+    await waitFor(bandVisivel);
     assert.ok(await execute("document.querySelector('#resource-band-text').textContent.includes('Whisper')"));
-    // A faixa é compartilhada: continua à vista ao voltar para a aba Falar.
+    // A faixa é compartilhada: continua efetivamente visível ao voltar para a aba Falar.
     await execute("document.querySelector('#tab-falar').click()");
     await waitFor("document.querySelector('#panel-falar').hidden === false");
-    assert.equal(await execute("document.querySelector('#resource-band').hidden"), false);
+    assert.equal(await execute(bandVisivel), true, "a faixa precisa estar visível de fato na aba Falar");
     sendResources({
       ram: { free: 16 * GIB, total: 32 * GIB },
       vram: { free: 8 * GIB, total: 8 * GIB },
       engines: [],
       check: { level: "ok", mensagens: [] },
     });
-    await waitFor("document.querySelector('#resource-band').hidden === true");
+    await waitFor(bandOculta);
     await execute("document.querySelector('#tab-transcrever').click()");
     await waitFor("document.querySelector('#panel-transcrever').hidden === false");
 

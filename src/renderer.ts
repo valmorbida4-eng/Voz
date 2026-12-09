@@ -199,8 +199,8 @@ let transcribing = false;
 /** Há uma gravação de ditado em andamento. */
 let dictating = false;
 
-/** Resultado da última colagem do ditado ('pasted' | 'copied' | 'skipped'). */
-let lastDictatePaste: 'pasted' | 'copied' | 'skipped' | null = null;
+/** Resultado da última colagem do ditado ('pasted' | 'copied' | 'kept' | 'skipped'). */
+let lastDictatePaste: 'pasted' | 'copied' | 'kept' | 'skipped' | null = null;
 
 /** Plano da fita de trechos: motores na ordem e quantos trechos cada um gera. */
 let ribbonPlan: { engines: string[]; chunks: number[]; total: number } | null = null;
@@ -1201,8 +1201,9 @@ async function startDictation(): Promise<void> {
 /**
  * Avisa o principal do texto ditado: ele decide colar no app em uso (quando o
  * Voz não está em foco e a opção está ligada) e mostra, com o Voz minimizado,
- * erros e avisos na janelinha flutuante por 3 s. Guarda o que aconteceu e,
- * quando não deu para colar, avisa "Texto copiado; cole com Ctrl+V".
+ * erros e avisos na janelinha flutuante por 3 s. Guarda o que aconteceu e avisa
+ * quando não deu para colar ("Texto copiado; cole com Ctrl+V") ou quando a área
+ * de transferência foi preservada por segurança ("Texto no Voz; …").
  */
 async function notifyDictateResult(payload: {
   text?: string;
@@ -1210,12 +1211,14 @@ async function notifyDictateResult(payload: {
   notice?: string;
 }): Promise<void> {
   try {
-    const result = await invoke<{ status: 'pasted' | 'copied' | 'skipped' }>(
+    const result = await invoke<{ status: 'pasted' | 'copied' | 'kept' | 'skipped' }>(
       'dictate-result',
       payload,
     );
     lastDictatePaste = result.status;
     if (result.status === 'copied') setStatus('Texto copiado; cole com Ctrl+V');
+    else if (result.status === 'kept')
+      setStatus('Texto no Voz; não deu para colar sem perder sua área de transferência');
   } catch {
     lastDictatePaste = null;
   }

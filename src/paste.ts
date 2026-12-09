@@ -135,8 +135,9 @@ function linuxTool(
  * Materializa o conteúdo dos itens lidos em `ClipboardItem` novos. O Electron 45
  * recusa em `write()` um item devolvido por `read()`; copiar cada formato por
  * `getType()` (antes de sobrescrever, enquanto o conteúdo original ainda vale) e
- * montar itens novos é o que permite restaurar o que havia. Um formato ilegível
- * é ignorado, mas os demais seguem.
+ * montar itens novos é o que permite restaurar o que havia. Se QUALQUER formato
+ * não puder ser lido, lança em vez de seguir com a captura incompleta: restaurar
+ * só o que deu para ler perderia o restante (ex.: HTML ou imagem).
  */
 async function materializeItems(
   items: ClipboardItemLike[],
@@ -145,16 +146,10 @@ async function materializeItems(
   const restored: ClipboardItemLike[] = [];
   for (const item of items) {
     const record: Record<string, ClipboardPayload> = {};
-    let hasFormat = false;
     for (const type of item.types) {
-      try {
-        record[type] = (await item.getType(type)) as ClipboardPayload;
-        hasFormat = true;
-      } catch {
-        /* formato ilegível: ignora */
-      }
+      record[type] = (await item.getType(type)) as ClipboardPayload;
     }
-    if (hasFormat) restored.push(new ClipboardItem(record));
+    restored.push(new ClipboardItem(record));
   }
   return restored;
 }
@@ -163,22 +158,29 @@ async function materializeItems(
  * Cola o texto ditado no app em foco: guarda a área de transferência atual
  * (texto, HTML e imagem vêm juntos nos itens do `read()`), escreve o texto, envia
  * Ctrl+V pelo app em foco e restaura o que havia depois de `delayMs`. Devolve
- * `'pasted'` quando o Ctrl+V foi enviado e `'copied'` quando não deu para colar
- * — aí o texto fica na área de transferência para o usuário colar à mão (Windows
- * sem PowerShell, Linux sem `wtype`/`xdotool`, falha do próprio processo ou
- * `SendInput` bloqueado por um app elevado).
+ * `'pasted'` quando o Ctrl+V foi enviado, `'copied'` quando não deu para colar
+ * mas o texto ficou na área de transferência para colar à mão (Windows sem
+ * PowerShell, Linux sem `wtype`/`xdotool`, falha do processo ou `SendInput`
+ * bloqueado por um app elevado) e `'kept'` quando a captura da área de
+ * transferência falhou (total ou parcial): aí nada é tocado — nem a área de
+ * transferência nem o Ctrl+V — para não perder o que o usuário tinha.
  */
-export async function pasteText(text: string, deps: PasteDeps): Promise<'pasted' | 'copied'> {
+export async function pasteText(
+  text: string,
+  deps: PasteDeps,
+): Promise<'pasted' | 'copied' | 'kept'> {
   const { clipboard, execFile, which, platform, ClipboardItem } = deps;
   const delayMs = deps.delayMs ?? PASTE_RESTORE_MS;
 
-  // Sem os itens originais, nada a restaurar — mas a colagem ainda acontece.
-  let saved: ClipboardItemLike[] = [];
+  // Captura antes de tocar na área de transferência. Sem a captura completa
+  // (leitura ou algum formato falhou), NÃO mexe nela: colar sobrescreveria o
+  // conteúdo original sem como restaurá-lo. O texto fica no bloco Ditado do Voz.
+  let saved: ClipboardItemLike[];
   try {
     // Materializa antes de escrever: depois do `writeText` o conteúdo lido já não vale.
     saved = await materializeItems(await clipboard.read(), ClipboardItem);
   } catch {
-    saved = [];
+    return 'kept';
   }
   try {
     await clipboard.writeText(text);

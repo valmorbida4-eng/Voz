@@ -1204,7 +1204,9 @@ function dictateState(input: Input): void {
  * saem na janelinha por 3 s. Devolve o que aconteceu, para a tela decidir o
  * aviso.
  */
-async function dictateResult(input: Input): Promise<{ status: 'pasted' | 'copied' | 'skipped' }> {
+async function dictateResult(
+  input: Input,
+): Promise<{ status: 'pasted' | 'copied' | 'kept' | 'skipped' }> {
   const error = trimmed(input.error);
   if (error) {
     if (miniWanted()) showMiniFor(error, 3000);
@@ -1218,7 +1220,7 @@ async function dictateResult(input: Input): Promise<{ status: 'pasted' | 'copied
   if (win && !win.isDestroyed() && typeof win.isFocused === 'function' && win.isFocused()) {
     return { status: 'skipped' };
   }
-  let status: 'pasted' | 'copied';
+  let status: 'pasted' | 'copied' | 'kept';
   try {
     status = await pasteText(text, {
       platform: process.platform,
@@ -1234,6 +1236,9 @@ async function dictateResult(input: Input): Promise<{ status: 'pasted' | 'copied
   }
   if (status === 'copied' && miniWanted()) {
     showMiniFor('Texto copiado; cole com Ctrl+V', 3000);
+  }
+  if (status === 'kept' && miniWanted()) {
+    showMiniFor('Texto no Voz; não deu para colar sem perder sua área de transferência', 3000);
   }
   return { status };
 }

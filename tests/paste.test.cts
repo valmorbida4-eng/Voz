@@ -277,8 +277,30 @@ test('Linux prefere wtype ao xdotool quando os dois existem', async () => {
   assert.deepStrictEqual(calls.map((call: any) => call.file), ['wtype'], 'wtype tem preferência sobre xdotool');
 });
 
-test('sem itens legíveis, a colagem segue e não tenta restaurar', async () => {
-  // `getType()` que sempre falha: não há o que materializar, mas o Ctrl+V acontece.
+test('a leitura da área de transferência falha: não mexe nela e devolve "kept"', async () => {
+  // `read()` indisponível: sem captura, colar perderia o que havia. A colagem
+  // precisa ser abortada ANTES de escrever, deixando a área de transferência
+  // intacta e devolvendo 'kept' (o texto fica no bloco Ditado do Voz).
+  const clipboard = fakeClipboard({ text: 'antes', items: savedItems() });
+  clipboard.read = async () => {
+    throw new Error('área de transferência indisponível');
+  };
+  const calls: any[] = [];
+  const execFile = fakeExecFile(calls);
+
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'win32', clipboard, execFile }),
+  );
+
+  assert.strictEqual(status, 'kept');
+  assert.deepStrictEqual(calls, [], 'sem captura, nada é colado: o powershell não pode ser chamado');
+  assert.strictEqual(clipboard.state.text, 'antes', 'a área de transferência original fica intacta');
+  assert.strictEqual(clipboard.writes.length, 0, 'nenhuma escrita na área de transferência');
+});
+
+test('captura total falha (nenhum formato legível): não mexe nela e devolve "kept"', async () => {
+  // `getType()` sempre falha: não há captura nenhuma. Aborta antes do `writeText`.
   const clipboard = fakeClipboard({
     text: 'antes',
     items: [
@@ -293,11 +315,38 @@ test('sem itens legíveis, a colagem segue e não tenta restaurar', async () => 
     deps({ platform: 'win32', clipboard, execFile }),
   );
 
-  assert.strictEqual(status, 'pasted');
-  assert.strictEqual(calls.length, 1);
-  assert.strictEqual(
-    clipboard.writes.some((item: any) => item.kind === 'write'),
-    false,
-    'sem formatos materializados, não há o que restaurar',
+  assert.strictEqual(status, 'kept');
+  assert.deepStrictEqual(calls, [], 'sem captura, nada é colado');
+  assert.strictEqual(clipboard.state.text, 'antes', 'a área de transferência original fica intacta');
+  assert.strictEqual(clipboard.writes.length, 0, 'nenhuma escrita na área de transferência');
+});
+
+test('captura parcial falha (um formato ilegível): não mexe nela e devolve "kept"', async () => {
+  // O item traz texto e HTML, mas o HTML não pode ser lido. Restaurar só o
+  // texto perderia o HTML: por isso a colagem é abortada por inteiro.
+  const clipboard = fakeClipboard({
+    text: 'antes',
+    items: [
+      readItem({ 'text/plain': 'antes' }),
+      {
+        types: ['text/html', 'image/png'],
+        getType: async (type: string) => {
+          if (type === 'text/html') throw new Error('ilegível');
+          return 'blob-da-imagem';
+        },
+      },
+    ],
+  });
+  const calls: any[] = [];
+  const execFile = fakeExecFile(calls);
+
+  const status = await pasteText(
+    'texto ditado',
+    deps({ platform: 'win32', clipboard, execFile }),
   );
+
+  assert.strictEqual(status, 'kept');
+  assert.deepStrictEqual(calls, [], 'captura incompleta: nada é colado');
+  assert.strictEqual(clipboard.state.text, 'antes', 'a área de transferência original fica intacta');
+  assert.strictEqual(clipboard.writes.length, 0, 'nenhuma escrita na área de transferência');
 });

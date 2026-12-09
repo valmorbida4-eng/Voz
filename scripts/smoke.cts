@@ -237,7 +237,7 @@ require("../build/main.js");
       // o critério é o conteúdo caber em 1000 px de altura.
       await execute("Math.ceil(document.documentElement.scrollHeight) <= Math.max(window.innerHeight, 1000)"),
       true,
-      "a tela comum precisa caber em 960x1000 sem rolagem",
+      "a tela comum precisa caber em 960x1000 sem rolagem: " + await execute("JSON.stringify({sh: document.documentElement.scrollHeight, ih: innerHeight, blocos: [...document.querySelectorAll('#panel-falar > *, .tabs, .topbar')].map(e => (e.id || e.className) + ':' + Math.round(e.getBoundingClientRect().height))})"),
     );
     const image = await window.webContents.capturePage();
     fs.writeFileSync(path.join(__dirname, "..", "docs", "tela-0.2.0.png"), image.toPNG());

@@ -117,6 +117,28 @@ interface QueueItem {
   text: string;
 }
 
+/** Um áudio da aba Transcrever. */
+interface TranscribeResultInfo {
+  file: string;
+  txt?: string;
+  srt?: string;
+  text?: string;
+  error?: string;
+  empty?: boolean;
+  elapsedSec: number;
+}
+
+/** Progresso de um arquivo da fila de transcrição. */
+interface TranscribeProgressInfo {
+  fileIndex: number;
+  files: number;
+  percent: number;
+  elapsedSec: number;
+  name: string;
+}
+
+type Aba = 'falar' | 'transcrever';
+
 type VoiceStatus = 'ready' | 'loading' | 'generating' | 'cancelling' | 'done' | 'error';
 
 interface VozApi {
@@ -125,6 +147,7 @@ interface VozApi {
     input?: object,
   ): Promise<{ ok: true; data: T } | { ok: false; message: string }>;
   onProgress(listener: (progress: ProgressInfo) => void): void;
+  onTranscribeProgress(listener: (progress: TranscribeProgressInfo) => void): void;
   onWarning(listener: (text: string) => void): void;
   onEngines(listener: (engines: EngineInfo[]) => void): void;
   onResources(listener: (resources: ResourceState) => void): void;
@@ -154,6 +177,13 @@ let noticeSeq = 0;
 let highlightTimer: number | undefined;
 let resourceTimer: number | undefined;
 
+/** Áudios na fila da aba Transcrever (caminhos absolutos). */
+let audioQueue: string[] = [];
+/** Resultados da última transcrição. */
+let transcripts: TranscribeResultInfo[] = [];
+/** Há uma transcrição em andamento. */
+let transcribing = false;
+
 /** Plano da fita de trechos: motores na ordem e quantos trechos cada um gera. */
 let ribbonPlan: { engines: string[]; chunks: number[]; total: number } | null = null;
 
@@ -169,6 +199,12 @@ function value(id: string): string {
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Último segmento do caminho (nome do arquivo), sem depender do módulo `path`. */
+function baseName(file: string): string {
+  const parts = file.split(/[\\/]/);
+  return parts[parts.length - 1] || file;
 }
 
 /** Faixa de avisos/erros no topo do conteúdo. `autoHideMs` some sozinha depois. */
@@ -348,16 +384,21 @@ async function updateEstimate(): Promise<void> {
 function updateButtons(): void {
   const text = field<HTMLTextAreaElement>('text').value;
   const hasWork = queue.length > 0 || (text.trim().length > 0 && text.length <= maxChars());
-  const ready = !busy && enginesReady() && hasWork;
+  const ready = !busy && !transcribing && enginesReady() && hasWork;
   const generate = field<HTMLButtonElement>('generate');
   generate.disabled = !ready;
   generate.textContent = busy ? 'Gerando…' : 'Gerar áudio';
   field<HTMLButtonElement>('cancel').disabled = !busy;
+  // Com a transcrição em curso, o Gerar fica bloqueado com a razão à vista.
+  const note = field('generate-note');
+  note.hidden = !transcribing;
+  note.textContent = transcribing ? 'Aguarde a transcrição terminar.' : '';
 }
 
 function setBusy(next: boolean): void {
   busy = next;
   updateButtons();
+  updateTranscribeButtons();
 }
 
 function updateVoiceOutroVisibility(): void {
@@ -518,8 +559,11 @@ function fillConfig(): void {
   }
   field('voice-outro').textContent = config.voiceOutro || 'nenhum';
   field<HTMLInputElement>('update-check').checked = config.updateCheck;
+  field<HTMLSelectElement>('whisper-lang').value = config.whisperLang;
+  field<HTMLInputElement>('whisper-srt').checked = config.whisperSrt;
   if (!field<HTMLInputElement>('paste-name').value) field<HTMLInputElement>('paste-name').value = 'voz';
   updateVoiceOutroVisibility();
+  updateTranscribeButtons();
 }
 
 async function loadState(): Promise<void> {
@@ -645,7 +689,14 @@ function renderResults(): void {
         void revealResult(result.out);
       });
 
-      actions.append(play, save, reveal);
+      const transcribeThis = document.createElement('button');
+      transcribeThis.type = 'button';
+      transcribeThis.textContent = 'Transcrever este áudio';
+      transcribeThis.addEventListener('click', () => {
+        void transcribeThisAudio(result.out);
+      });
+
+      actions.append(play, save, reveal, transcribeThis);
       row.append(audio, actions);
     } else {
       meta.dataset.error = 'true';
@@ -683,6 +734,240 @@ async function saveWav(source: string, name: string): Promise<void> {
   try {
     const saved = await invoke<string | null>('save-wav', { path: source, name });
     if (saved) setStatus('Áudio salvo em ' + saved + '.');
+  } catch (err) {
+    setStatus(message(err), true);
+  }
+}
+
+// --- Abas (Falar / Transcrever) --------------------------------------------
+
+interface AbaDef {
+  aba: Aba;
+  tab: string;
+  panel: string;
+}
+
+const ABAS: AbaDef[] = [
+  { aba: 'falar', tab: 'tab-falar', panel: 'panel-falar' },
+  { aba: 'transcrever', tab: 'tab-transcrever', panel: 'panel-transcrever' },
+];
+
+/** Mostra a aba pedida e o painel dela; `focus` move o foco para a aba. */
+function selectTab(aba: Aba, focus = false): void {
+  for (const def of ABAS) {
+    const ativa = def.aba === aba;
+    const tab = field<HTMLButtonElement>(def.tab);
+    tab.setAttribute('aria-selected', String(ativa));
+    tab.tabIndex = ativa ? 0 : -1;
+    field(def.panel).hidden = !ativa;
+    if (ativa && focus) tab.focus();
+  }
+}
+
+function wireTabs(): void {
+  ABAS.forEach((def, index) => {
+    const tab = field(def.tab);
+    tab.addEventListener('click', () => selectTab(def.aba));
+    tab.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const passo = event.key === 'ArrowRight' ? 1 : -1;
+      selectTab(ABAS[(index + passo + ABAS.length) % ABAS.length].aba, true);
+    });
+  });
+}
+
+// --- Transcrever -----------------------------------------------------------
+
+/** `true` quando o `whisper-cli` e o modelo estão configurados. */
+function whisperReady(): boolean {
+  return Boolean(state?.config.whisperExe && state?.config.whisperModel);
+}
+
+function whisperUnavailableReason(): string {
+  return 'Configure o whisper-cli e o modelo em Configurações.';
+}
+
+/** Habilita/desabilita Transcrever e Cancelar e mostra a razão quando bloqueado. */
+function updateTranscribeButtons(): void {
+  const pronto = !transcribing && !busy && whisperReady() && audioQueue.length > 0;
+  const botao = field<HTMLButtonElement>('transcribe');
+  botao.disabled = !pronto;
+  botao.textContent = transcribing ? 'Transcrevendo…' : 'Transcrever';
+  field<HTMLButtonElement>('transcribe-cancel').disabled = !transcribing;
+  let razao = '';
+  if (!whisperReady()) razao = whisperUnavailableReason();
+  else if (busy) razao = 'Aguarde a geração terminar.';
+  else if (audioQueue.length === 0) razao = 'Escolha um ou mais áudios para transcrever.';
+  field('transcribe-note').textContent = transcribing ? '' : razao;
+}
+
+function renderAudioQueue(): void {
+  const list = field('audio-queue');
+  list.textContent = '';
+  if (audioQueue.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = 'Nenhum áudio na fila.';
+    list.append(empty);
+  } else {
+    audioQueue.forEach((file, index) => {
+      const row = document.createElement('li');
+      row.className = 'tag';
+      const label = document.createElement('span');
+      label.textContent = baseName(file);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '✕';
+      remove.title = 'Remover da fila';
+      remove.setAttribute('aria-label', 'Remover ' + baseName(file) + ' da fila');
+      remove.addEventListener('click', () => {
+        audioQueue.splice(index, 1);
+        renderAudioQueue();
+      });
+      row.append(label, remove);
+      list.append(row);
+    });
+  }
+  updateTranscribeButtons();
+}
+
+function renderTranscripts(): void {
+  const list = field('transcripts');
+  list.textContent = '';
+  if (transcripts.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'empty muted';
+    empty.textContent = 'Nenhuma transcrição ainda.';
+    list.append(empty);
+    return;
+  }
+  for (const item of transcripts) {
+    const row = document.createElement('li');
+    row.className = 'result';
+    const main = document.createElement('div');
+    main.className = 'result-main';
+    const name = document.createElement('span');
+    name.className = 'result-name';
+    name.textContent = baseName(item.txt ?? item.file);
+    const meta = document.createElement('span');
+    meta.className = 'result-meta';
+    main.append(name, meta);
+    row.append(main);
+
+    if (item.error) {
+      meta.dataset.error = 'true';
+      meta.textContent = item.error;
+    } else {
+      meta.textContent = formatSec(item.elapsedSec);
+      const text = document.createElement('p');
+      text.className = 'transcript-text';
+      text.textContent = item.empty ? 'Sem fala detectada' : item.text ?? '';
+      row.append(text);
+      const actions = document.createElement('div');
+      actions.className = 'result-actions';
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.textContent = 'Copiar';
+      copy.addEventListener('click', () => void copyTranscript(item, copy));
+      const reveal = document.createElement('button');
+      reveal.type = 'button';
+      reveal.textContent = 'Abrir pasta';
+      reveal.addEventListener('click', () => openTranscriptFolder(item));
+      actions.append(copy, reveal);
+      row.append(actions);
+    }
+    list.append(row);
+  }
+}
+
+async function copyTranscript(item: TranscribeResultInfo, button: HTMLButtonElement): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(item.text ?? '');
+    button.textContent = 'Copiado';
+    window.setTimeout(() => {
+      button.textContent = 'Copiar';
+    }, 1500);
+  } catch (err) {
+    setStatus(message(err), true);
+  }
+}
+
+function openTranscriptFolder(item: TranscribeResultInfo): void {
+  const target = item.txt ?? item.srt;
+  void invoke('open-out-dir', target ? { path: target } : {}).catch((err) =>
+    setStatus(message(err), true),
+  );
+}
+
+async function openAudio(): Promise<void> {
+  try {
+    const picked = await invoke<{ file: string; name: string }[]>('choose-audio');
+    const novos = picked.map((item) => item.file).filter((file) => !audioQueue.includes(file));
+    if (novos.length) {
+      audioQueue.push(...novos);
+      renderAudioQueue();
+      setStatus(novos.length + ' áudio(s) adicionado(s) à fila de transcrição.');
+    }
+  } catch (err) {
+    setStatus(message(err), true);
+  }
+}
+
+function setTranscribing(next: boolean): void {
+  transcribing = next;
+  updateButtons();
+  updateTranscribeButtons();
+}
+
+/** Roda a transcrição para `files`; a fila da aba nunca é alterada aqui. */
+async function runTranscription(files: string[]): Promise<void> {
+  if (transcribing || busy) return;
+  transcripts = [];
+  renderTranscripts();
+  clearNotice();
+  field('transcribe-progress').textContent = '';
+  setTranscribing(true);
+  try {
+    const got = await invoke<TranscribeResultInfo[]>('transcribe', { files });
+    transcripts = got;
+    renderTranscripts();
+    const falhas = got.filter((item) => item.error);
+    if (got.length && falhas.length === 0) {
+      setStatus('Transcrição concluída: ' + got.length + ' arquivo(s).');
+    } else if (falhas.length) {
+      setStatus(falhas[0].error || 'Falha na transcrição.', true);
+    }
+  } catch (err) {
+    setStatus(message(err), true);
+  } finally {
+    setTranscribing(false);
+    field('transcribe-progress').textContent = '';
+  }
+}
+
+/** Atalho "Transcrever este áudio": só aquele WAV, sem tocar na fila. */
+async function transcribeThisAudio(file: string): Promise<void> {
+  selectTab('transcrever');
+  if (busy) {
+    setStatus('Aguarde a geração terminar.', true);
+    return;
+  }
+  if (!whisperReady()) {
+    setStatus(whisperUnavailableReason(), true);
+    return;
+  }
+  await runTranscription([file]);
+}
+
+/** Grava as opções da transcrição escolhidas na tela. */
+async function saveWhisperOptions(): Promise<void> {
+  const patch = {
+    whisperLang: field<HTMLSelectElement>('whisper-lang').value,
+    whisperSrt: field<HTMLInputElement>('whisper-srt').checked,
+  };
+  try {
+    if (state) state.config = await invoke<AppConfig>('save-config', patch);
   } catch (err) {
     setStatus(message(err), true);
   }
@@ -773,6 +1058,8 @@ async function saveSettings(): Promise<void> {
     voice: field<HTMLSelectElement>('voice').value,
     engines: checkedEngines(),
     updateCheck: field<HTMLInputElement>('update-check').checked,
+    whisperLang: field<HTMLSelectElement>('whisper-lang').value,
+    whisperSrt: field<HTMLInputElement>('whisper-srt').checked,
   };
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
@@ -872,6 +1159,15 @@ function setSettingsOpen(open: boolean): void {
 function wire(): void {
   field<HTMLTextAreaElement>('text').addEventListener('input', updateEstimate);
   field('open-texts').addEventListener('click', () => void openTexts());
+  wireTabs();
+  field('open-audio').addEventListener('click', () => void openAudio());
+  field('transcribe').addEventListener('click', () => void runTranscription(audioQueue.slice()));
+  field('transcribe-cancel').addEventListener('click', () => {
+    field('transcribe-progress').textContent = 'Cancelando…';
+    void invoke('transcribe-cancel').catch((err) => setStatus(message(err), true));
+  });
+  field('whisper-lang').addEventListener('change', () => void saveWhisperOptions());
+  field('whisper-srt').addEventListener('change', () => void saveWhisperOptions());
   field('open-settings').addEventListener('click', () => setSettingsOpen(true));
   field('close-settings').addEventListener('click', () => setSettingsOpen(false));
   // Esc e clique fora fecham pelo closedby="any"; o foco volta ao ⚙.
@@ -966,6 +1262,12 @@ window.voz.onProgress((progress) => {
     current + ' de ' + total + '; ' + clock(progress.elapsedSec ?? 0);
 });
 
+window.voz.onTranscribeProgress((progress) => {
+  field('transcribe-progress').textContent =
+    'arquivo ' + progress.fileIndex + ' de ' + progress.files + ' · ' + progress.percent +
+    '% · ' + clock(progress.elapsedSec);
+});
+
 window.voz.onWarning((text) => showWarning(text));
 
 window.voz.onEngines((engines) => {
@@ -1021,6 +1323,8 @@ async function init(): Promise<void> {
   wire();
   renderQueue();
   renderResults();
+  renderAudioQueue();
+  renderTranscripts();
   updateEstimate();
   try {
     await loadState();

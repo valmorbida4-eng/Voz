@@ -376,8 +376,140 @@ require("../build/main.js");
     assert.ok(metas[0].includes('RTF —'), metas[0]);
     assert.ok(metas[1].includes('1 de 3 trechos reaproveitados'), metas[1]);
 
+    // --- Aba Transcrever ----------------------------------------------------
+    // As duas abas existem com role=tab/tabpanel; a aba Falar começa selecionada
+    // e o painel Transcrever escondido. A aba Falar mantém todos os ids de antes.
+    assert.equal(await execute("document.querySelector('#tab-falar').getAttribute('role')"), "tab");
+    assert.equal(await execute("document.querySelector('#tab-transcrever').getAttribute('role')"), "tab");
+    assert.equal(await execute("document.querySelector('#panel-falar').getAttribute('role')"), "tabpanel");
+    assert.equal(await execute("document.querySelector('#panel-transcrever').getAttribute('role')"), "tabpanel");
+    assert.equal(await execute("document.querySelector('#tab-falar').getAttribute('aria-selected')"), "true");
+    assert.equal(await execute("document.querySelector('#tab-transcrever').getAttribute('aria-selected')"), "false");
+    assert.equal(await execute("document.querySelector('#panel-falar').hidden"), false);
+    assert.equal(await execute("document.querySelector('#panel-transcrever').hidden"), true);
+    for (const id of ["text", "voice", "engines", "generate", "cancel", "results", "queue", "out-dir"]) {
+      assert.equal(await execute(`document.querySelector('#${id}') !== null`), true, `aba Falar perdeu #${id}`);
+    }
+
+    // Troca de aba por clique e por setas ←/→ (tablist com foco móvel).
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    assert.equal(await execute("document.querySelector('#tab-transcrever').getAttribute('aria-selected')"), "true");
+    assert.equal(await execute("document.querySelector('#panel-falar').hidden"), true);
+    await execute("document.querySelector('#tab-transcrever').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}))");
+    await waitFor("document.querySelector('#panel-falar').hidden === false");
+    assert.equal(await execute("document.querySelector('#tab-falar').getAttribute('aria-selected')"), "true");
+    await execute("document.querySelector('#tab-falar').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}))");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    assert.equal(await execute("document.activeElement.id"), "tab-transcrever");
+
+    // Fila: sem áudios o Transcrever fica desabilitado com a razão.
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('Escolha')"));
+
+    // Abrir arquivos adiciona à fila; cada item tem × removível.
+    const audioA = path.join(directory, "reuniao.m4a");
+    const audioB = path.join(directory, "saida-voz.wav");
+    fs.writeFileSync(audioA, Buffer.alloc(0));
+    fs.writeFileSync(audioB, Buffer.alloc(0));
+    let audioPick = [audioA, audioB];
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: audioPick});
+    await execute("document.querySelector('#open-audio').click()");
+    await waitFor("document.querySelectorAll('#audio-queue .tag').length === 2");
+    assert.ok(await execute("document.querySelector('#audio-queue').textContent.includes('reuniao.m4a')"));
+    assert.ok(await execute("document.querySelector('#audio-queue').textContent.includes('saida-voz.wav')"));
+    assert.equal(await execute("document.querySelectorAll('#audio-queue .tag button').length"), 2);
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), false);
+    await execute("document.querySelector('#audio-queue .tag button').click()");
+    await waitFor("document.querySelectorAll('#audio-queue .tag').length === 1");
+    assert.ok(await execute("document.querySelector('#audio-queue').textContent.includes('saida-voz.wav')"));
+    audioPick = [audioA];
+    await execute("document.querySelector('#open-audio').click()");
+    await waitFor("document.querySelectorAll('#audio-queue .tag').length === 2");
+
+    // Progresso simulado: "arquivo 1 de 2 · 43% · 0:52".
+    window.webContents.send("transcribe-progress", {fileIndex: 1, files: 2, percent: 43, elapsedSec: 52, name: "reuniao.m4a"});
+    await waitFor("document.querySelector('#transcribe-progress').textContent.includes('arquivo 1 de 2')");
+    assert.ok(await execute("document.querySelector('#transcribe-progress').textContent.includes('arquivo 1 de 2 · 43%')"));
+    assert.ok(await execute("document.querySelector('#transcribe-progress').textContent.includes('0:52')"));
+
+    // Resultado na tela: o texto transcrito com Copiar e Abrir pasta.
+    await execute(`(() => {
+      transcripts = [
+        { file: ${JSON.stringify(audioB)}, txt: ${JSON.stringify(audioB)}, text: 'Olá, este é o texto transcrito.', elapsedSec: 3 },
+        { file: ${JSON.stringify(audioA)}, txt: ${JSON.stringify(audioA)}, empty: true, elapsedSec: 1 },
+      ];
+      renderTranscripts();
+      return true;
+    })()`);
+    assert.ok(await execute("document.querySelector('#transcripts .transcript-text').textContent.includes('Olá, este é o texto transcrito.')"));
+    assert.ok(await execute("[...document.querySelectorAll('#transcripts .transcript-text')].some(n => n.textContent === 'Sem fala detectada')"));
+    assert.deepEqual(
+      await execute("[...document.querySelectorAll('#transcripts .result-actions button')].map(b => b.textContent)"),
+      ["Copiar", "Abrir pasta", "Copiar", "Abrir pasta"],
+    );
+
+    // Motor não configurado: Transcrever desabilitado com a razão.
+    await execute("window.__whisperExe = state.config.whisperExe; state.config.whisperExe = ''; updateTranscribeButtons(); true");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('whisper-cli')"));
+    await execute("state.config.whisperExe = window.__whisperExe; updateTranscribeButtons(); true");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), false);
+
+    // Atalho "Transcrever este áudio": transcreve só aquele WAV e não mexe na
+    // fila. O `invoke` é espionado só para não executar o whisper-cli de verdade.
+    await waitFor("busy === false");
+    await execute("document.querySelector('#tab-falar').click()");
+    await waitFor("document.querySelector('#panel-falar').hidden === false");
+    await execute(`(() => {
+      results = [{ name: 'gerado', out: ${JSON.stringify(audioB)}, ok: true, audioSec: 2, elapsedSec: 2 }];
+      renderResults();
+      return true;
+    })()`);
+    await execute(`(() => {
+      const original = invoke;
+      window.__transcribeCalls = [];
+      invoke = async function (channel, input) {
+        if (channel === 'transcribe') {
+          window.__transcribeCalls.push(input && input.files);
+          return (input.files || []).map(function (f) {
+            return { file: f, txt: f, text: 'Texto do atalho.', elapsedSec: 1 };
+          });
+        }
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#results .result-actions button:last-child').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    await waitFor("document.querySelectorAll('#transcripts .result').length === 1");
+    assert.deepEqual(await execute("window.__transcribeCalls"), [[audioB]]);
+    assert.equal(await execute("audioQueue.length"), 2, "o atalho não pode mexer na fila");
+    assert.ok(await execute("document.querySelector('#transcripts').textContent.includes('Texto do atalho')"));
+
+    // Sem rolagem horizontal com a janela estreita (600 px).
+    window.setMinimumSize(360, 480);
+    window.setSize(600, 900);
+    await waitFor("window.innerWidth <= 600");
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(
+      await execute("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"),
+      true,
+      "rolagem horizontal na aba Transcrever em 600 px",
+    );
+
+    // Temas claro e escuro na aba Transcrever.
+    await execute("definirTema('claro')");
+    const corClaro = await execute("getComputedStyle(document.body).backgroundColor");
+    await execute("definirTema('escuro')");
+    const corEscuro = await execute("getComputedStyle(document.body).backgroundColor");
+    assert.notEqual(corClaro, corEscuro, "temas claro e escuro precisam diferir");
+    await execute("definirTema('sistema')");
+
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
-    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
+    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (fila, progresso, resultado e atalho) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
     app.exit(0);
   } catch (error) {
     console.error(error);

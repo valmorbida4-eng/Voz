@@ -3,6 +3,31 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+- **Aba Transcrever:** fila de arquivos de áudio transcrita para `.txt` e/ou
+  `.srt` com o `whisper-cli` do [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+  (Vulkan), em português ou com detecção automática de idioma. WAV, MP3, FLAC e
+  OGG vão direto; M4A, MP4, OPUS, WEBM e AAC entram com o `ffmpeg` no PATH
+  (convertidos para WAV 16 kHz mono num temporário); sem ele, o arquivo mostra
+  "Formato não suportado sem o ffmpeg" e a fila segue. Nunca sobrescreve: a
+  saída existente vira `nome (2).txt`/`.srt` (mesmo número para o par).
+- **Transcrição na tela:** progresso "arquivo F de G · % · tempo", **Cancelar**
+  (mata só o `whisper-cli`/`ffmpeg` desta transcrição, por PID), texto do
+  resultado com **Copiar** e **Abrir pasta**, e o atalho **Transcrever este
+  áudio** em cada resultado da aba Falar (transcreve só aquele WAV, sem mexer
+  na fila). Gerar e transcrever nunca rodam ao mesmo tempo.
+- **Configuração do Whisper** (seção "Transcrição" nas Configurações): caminhos
+  do `whisper-cli` e do modelo, idioma (Português ou Automático) e a opção de
+  gerar `.srt`. Padrões Windows: `C:\whisper\whisper.cpp\build-vk\bin\Release\whisper-cli.exe`
+  e `C:\models\whisper\ggml-large-v3-turbo.bin`; no Linux os campos começam
+  vazios. A aba fica desabilitada com a razão quando o executável ou o modelo
+  não existe.
+- **Aviso de memória do Whisper:** a faixa de RAM/VRAM passa a considerar os
+  ~2 GB de VRAM + 1 GB de RAM do modelo turbo. É só aviso; transcrever continua
+  liberado.
+
 ## [0.2.1] - 2026-12-06
 
 ### Corrigido

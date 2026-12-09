@@ -79,7 +79,7 @@ test('uniqueOutBase mantém o nome quando nada existe', () => {
 
 test('defaultWhisperPaths traz os padrões do Windows e vazio no Linux', () => {
   assert.deepStrictEqual(defaultWhisperPaths('win32'), {
-    exe: 'C:\\whisper\\whisper.cpp\\build-vk\\bin\\whisper-cli.exe',
+    exe: 'C:\\whisper\\whisper.cpp\\build-vk\\bin\\Release\\whisper-cli.exe',
     model: 'C:\\models\\whisper\\ggml-large-v3-turbo.bin',
   });
   assert.deepStrictEqual(defaultWhisperPaths('linux'), { exe: '', model: '' });

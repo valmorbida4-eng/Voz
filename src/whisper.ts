@@ -96,7 +96,7 @@ export function uniqueOutBase(
 export function defaultWhisperPaths(platform: string): { exe: string; model: string } {
   if (platform === 'win32') {
     return {
-      exe: 'C:\\whisper\\whisper.cpp\\build-vk\\bin\\whisper-cli.exe',
+      exe: 'C:\\whisper\\whisper.cpp\\build-vk\\bin\\Release\\whisper-cli.exe',
       model: 'C:\\models\\whisper\\ggml-large-v3-turbo.bin',
     };
   }

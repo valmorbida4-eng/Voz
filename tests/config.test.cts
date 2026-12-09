@@ -141,7 +141,7 @@ test('defaultConfig no Windows traz os caminhos e opções do Whisper', () => {
   );
   assert.strictEqual(
     cfg.whisperExe,
-    'C:\\whisper\\whisper.cpp\\build-vk\\bin\\whisper-cli.exe',
+    'C:\\whisper\\whisper.cpp\\build-vk\\bin\\Release\\whisper-cli.exe',
   );
   assert.strictEqual(cfg.whisperModel, 'C:\\models\\whisper\\ggml-large-v3-turbo.bin');
   assert.strictEqual(cfg.whisperLang, 'pt');

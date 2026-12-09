@@ -38,6 +38,13 @@ export const ENGINE_NEEDS: Record<EngineId, EngineNeed> = {
   higgs: { ram: 1 * GIB, vram: 3.5 * GIB },
 };
 
+/**
+ * Necessidade estimada do Whisper (modelo turbo) para transcrever, em bytes.
+ * O `whisper-cli` não é um motor de fala: entra no aviso de memória da aba
+ * Transcrever, nunca em `ENGINE_NEEDS`.
+ */
+export const WHISPER_NEED: EngineNeed = { ram: 1 * GIB, vram: 2 * GIB };
+
 export type ResourceLevel = 'ok' | 'atencao' | 'insuficiente';
 
 export interface ResourceCheck {
@@ -52,6 +59,15 @@ export const VRAM_RESERVE = 0.5 * GIB;
 /** "3,5 GB": valor em bytes com uma casa decimal no formato pt-BR. */
 export function gb(bytes: number): string {
   return (Math.max(0, bytes) / GIB).toFixed(1).replace('.', ',') + ' GB';
+}
+
+/**
+ * "2 GB" / "0,5 GB": como `gb`, mas sem casa decimal quando o valor é inteiro
+ * (usado nas necessidades redondas do Whisper, ex.: 2 GB de VRAM).
+ */
+export function gbCurto(bytes: number): string {
+  const value = Math.max(0, bytes) / GIB;
+  return Number.isInteger(value) ? `${value} GB` : gb(bytes);
 }
 
 /**
@@ -249,6 +265,49 @@ export function checkResources(
       atencao.push(
         `A RAM tem ${gb(ram.free)} livres e os motores marcados precisam de cerca de ${gb(need.ram)}; ` +
           `é pouco, mas deve caber.`,
+      );
+    }
+  }
+
+  if (insuficiente.length) return { level: 'insuficiente', mensagens: insuficiente };
+  if (atencao.length) return { level: 'atencao', mensagens: atencao };
+  return { level: 'ok', mensagens: [] };
+}
+
+/**
+ * Compara a memória livre com a necessidade do Whisper (transcrição). Mesmo
+ * formato de aviso dos motores de voz, mas o Whisper não se "desmarca": a
+ * orientação é fechar o que usa o recurso. É só aviso; transcrever continua
+ * liberado. Sem medição (`ram`/`vram` nulos ou `free` desconhecido), ignora.
+ */
+export function checkWhisper(ram: RamInfo | null, vram: VramInfo | null): ResourceCheck {
+  const insuficiente: string[] = [];
+  const atencao: string[] = [];
+
+  if (vram && vram.free !== null) {
+    if (vram.free < WHISPER_NEED.vram) {
+      insuficiente.push(
+        `A GPU tem ${gbCurto(vram.free)} livres e o Whisper precisa de cerca de ` +
+          `${gbCurto(WHISPER_NEED.vram)}. Feche o que usa a GPU.`,
+      );
+    } else if (vram.free < WHISPER_NEED.vram + VRAM_RESERVE) {
+      atencao.push(
+        `A GPU tem ${gbCurto(vram.free)} livres e o Whisper precisa de cerca de ` +
+          `${gbCurto(WHISPER_NEED.vram)}; é pouco, mas deve caber.`,
+      );
+    }
+  }
+
+  if (ram) {
+    if (ram.free < WHISPER_NEED.ram) {
+      insuficiente.push(
+        `A RAM tem ${gbCurto(ram.free)} livres e o Whisper precisa de cerca de ` +
+          `${gbCurto(WHISPER_NEED.ram)}. Feche outros programas.`,
+      );
+    } else if (ram.free < WHISPER_NEED.ram + RAM_RESERVE) {
+      atencao.push(
+        `A RAM tem ${gbCurto(ram.free)} livres e o Whisper precisa de cerca de ` +
+          `${gbCurto(WHISPER_NEED.ram)}; é pouco, mas deve caber.`,
       );
     }
   }

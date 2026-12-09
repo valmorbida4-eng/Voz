@@ -18,9 +18,11 @@ import { SessionLock, Transcriber, type TranscribeResult } from './transcriber';
 import { ENGINES, TYPICAL_RTF, listVoices, offersOwnVoice, type EngineId } from './engines';
 import {
   checkResources,
+  checkWhisper,
   readRam,
   readVram,
   type RamInfo,
+  type ResourceCheck,
   type VramInfo,
 } from './resources';
 import { parseArgs, type ParsedArgs } from './args';
@@ -413,11 +415,39 @@ async function readRawResources(): Promise<{ ram: RamInfo | null; vram: VramInfo
 async function resourceState(input: Input) {
   const engines = selectedEngines(input);
   const { ram, vram } = await readRawResources();
-  return { ram, vram, engines, check: checkResources(engines, ram, vram) };
+  return { ram, vram, engines, check: mergeChecks(checkResources(engines, ram, vram), checkWhisper(ram, vram)) };
+}
+
+/** Junta dois diagnósticos num só, mantendo o pior nível e todas as mensagens. */
+function mergeChecks(a: ResourceCheck, b: ResourceCheck): ResourceCheck {
+  const rank = { ok: 0, atencao: 1, insuficiente: 2 } as const;
+  const level = rank[a.level] >= rank[b.level] ? a.level : b.level;
+  return { level, mensagens: [...a.mensagens, ...b.mensagens] };
+}
+
+/**
+ * Razão pela qual a transcrição está indisponível, ou `null` quando o
+ * `whisper-cli` e o modelo existem no disco. Vazios ou apontando para arquivo
+ * inexistente viram razão curta e humana exibida na tela.
+ */
+function whisperUnavailableReason(): string | null {
+  if (!config.whisperExe && !config.whisperModel) {
+    return 'Configure o whisper-cli e o modelo em Configurações.';
+  }
+  if (!config.whisperExe) return 'Configure o whisper-cli em Configurações.';
+  if (!config.whisperModel) return 'Configure o modelo do Whisper em Configurações.';
+  if (!fs.existsSync(config.whisperExe)) {
+    return 'whisper-cli não encontrado no caminho configurado.';
+  }
+  if (!fs.existsSync(config.whisperModel)) {
+    return 'Modelo do Whisper não encontrado no caminho configurado.';
+  }
+  return null;
 }
 
 async function appState() {
   ensureProbe();
+  const whisperReason = whisperUnavailableReason();
   return {
     config,
     defaults: baseDefaults(),
@@ -428,6 +458,7 @@ async function appState() {
     busy: Boolean(runner?.busy),
     platform: process.platform,
     maxChars: MAX_CHARS,
+    whisper: { available: whisperReason === null, reason: whisperReason },
   };
 }
 
@@ -699,9 +730,8 @@ function normalizeAudioFiles(input: Input): string[] {
 async function transcribe(input: Input): Promise<TranscribeResult[]> {
   if (session.busy) throw new Error('Aguarde a geração terminar.');
   if (transcriber?.busy) throw new Error('Já existe uma transcrição em andamento.');
-  if (!config.whisperExe || !config.whisperModel) {
-    throw new Error('Configure o whisper-cli e o modelo em Configurações.');
-  }
+  const indisponivel = whisperUnavailableReason();
+  if (indisponivel) throw new Error(indisponivel);
   if (!config.outDir) throw new Error('Escolha a pasta de saída.');
 
   const files = normalizeAudioFiles(input);

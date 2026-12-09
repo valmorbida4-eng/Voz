@@ -3,7 +3,7 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [0.3.0] - 2026-12-08
 
 ### Adicionado
 - **Aba Transcrever:** fila de arquivos de áudio transcrita para `.txt` e/ou

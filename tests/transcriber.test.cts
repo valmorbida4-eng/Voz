@@ -6,8 +6,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { EventEmitter } = require('node:events');
 
-const { Transcriber } = require('../build/transcriber');
+const { SessionLock, Transcriber } = require('../build/transcriber');
 
 const fixture = path.join(__dirname, 'fixtures', 'fake-whisper.cts');
 
@@ -32,15 +33,48 @@ function fakeSpawn(env = {}) {
     });
 }
 
-/** Spawn que troca o env a cada chamada (para dar falha/atraso ao 2º item). */
+/** Spawn que troca o env a cada chamada (para dar falha/atraso a um item). */
 function fakeSpawnPerCall(envs) {
   let call = 0;
-  return (exe, args, options = {}) => {
+  return (exe, args, options: any = {}) => {
     const env = envs[call++] || {};
     return spawn(process.execPath, [fixture, ...args], {
       ...options,
-      env: { ...process.env, ...env },
+      env: { ...process.env, ...env, ...(options.env || {}) },
     });
+  };
+}
+
+/**
+ * Spawn falso que emite blocos crus de saída (para reproduzir uma linha do
+ * `-pp` dividida entre dois eventos `data`) e grava a saída como a fixture.
+ */
+function fragmentedSpawn(chunks, options: any = {}) {
+  const text = options.text === undefined ? 'Olá mundo.' : options.text;
+  const code = options.code === undefined ? 0 : options.code;
+  return (exe, args, spawnOptions = {}) => {
+    const out = args[args.indexOf('-of') + 1];
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.stderr.setEncoding = () => {};
+    child.killed = false;
+    child.exitCode = null;
+    child.pid = undefined;
+    child.kill = () => {
+      child.killed = true;
+      return true;
+    };
+    setImmediate(() => {
+      for (const chunk of chunks) child.stdout.emit('data', chunk);
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out + '.txt', text);
+      if (args.includes('-osrt')) fs.writeFileSync(out + '.srt', 'legenda');
+      child.exitCode = code;
+      child.emit('close', code, null);
+    });
+    return child;
   };
 }
 
@@ -162,32 +196,118 @@ test('formato não suportado devolve erro', async (t) => {
   assert.ok(!results[0].text);
 });
 
-test('cancelar mata o processo e mantém somente os prontos', async (t) => {
+test('cancelar mata o processo em curso e mantém somente os prontos', async (t) => {
   const dir = tempDir(t);
   const first = touch(path.join(dir, 'a.wav'));
   const second = touch(path.join(dir, 'b.wav'));
-  let notifySpawn;
-  const spawned = new Promise((resolve) => {
-    notifySpawn = resolve;
-  });
-  const base = fakeSpawnPerCall([{}, {}]);
-  let call = 0;
-  const spawnFn = (exe, args, options = {}) => {
-    const current = call++;
-    const env = current === 1 ? { FAKE_WHISPER_MS: '5000' } : {};
-    if (current === 1) notifySpawn();
-    return base(exe, args, { ...options, env: { ...process.env, ...env } });
+  const children: any[] = [];
+  // O atraso é do helper, no segundo item: assim o primeiro termina e o
+  // segundo fica "processando" até o cancelamento encerrá-lo.
+  const base = fakeSpawnPerCall([{}, { FAKE_WHISPER_MS: '5000' }]);
+  const spawnFn = (exe, args, options: any = {}) => {
+    const child = base(exe, args, options);
+    children.push(child);
+    return child;
   };
   const transcriber = makeTranscriber(dir, { spawn: spawnFn });
 
-  const running = transcriber.run([{ file: first }, { file: second }], () => {});
-  await spawned;
+  let notifySecond;
+  const secondStarted = new Promise((resolve) => {
+    notifySecond = resolve;
+  });
+  const running = transcriber.run([{ file: first }, { file: second }], (p) => {
+    if (p.fileIndex === 2 && p.percent === 50) notifySecond();
+  });
+
+  await secondStarted;
+  assert.strictEqual(children.length, 2, 'o segundo item já deve ter começado');
+  const secondChild = children[1];
+
+  const cancelStart = Date.now();
   await transcriber.cancel();
   const results = await running;
+  const cancelMs = Date.now() - cancelStart;
 
   assert.strictEqual(results.length, 1, 'só o primeiro item deve estar pronto');
   assert.strictEqual(results[0].text, 'Olá mundo.');
   assert.strictEqual(transcriber.busy, false);
+  // O filho foi encerrado antes do atraso de 5 s, e não apenas esperado.
+  assert.ok(
+    secondChild.exitCode !== null || secondChild.signalCode !== null,
+    'o processo em curso deve ter sido encerrado',
+  );
+  assert.ok(cancelMs < 4000, `o cancelamento deveria encerrar o filho rápido (levou ${cancelMs} ms)`);
+});
+
+test('progresso sobrevive a uma linha dividida entre eventos data', async (t) => {
+  const dir = tempDir(t);
+  const source = touch(path.join(dir, 'audio.wav'));
+  const transcriber = makeTranscriber(dir, {
+    spawn: fragmentedSpawn(['whisper_print_progress_callback: progress = ', '50%\n']),
+  });
+  const progress: any[] = [];
+
+  const results = await transcriber.run([{ file: source }], (p) => progress.push(p));
+
+  assert.deepStrictEqual(progress.map((p) => p.percent), [50]);
+  assert.strictEqual(results[0].text, 'Olá mundo.');
+  assert.ok(fs.existsSync(results[0].txt));
+});
+
+test('cancelar não deixa .txt/.srt parciais na pasta de saída', async (t) => {
+  const dir = tempDir(t);
+  const outDir = path.join(dir, 'saida');
+  const source = touch(path.join(dir, 'audio.wav'));
+  let notifySpawn;
+  const spawned = new Promise((resolve) => {
+    notifySpawn = resolve;
+  });
+  // Escreve a saída e então fica vivo: simula um parcial deixado no disco.
+  const spawnFn = (exe, args, options: any = {}) => {
+    const out = args[args.indexOf('-of') + 1];
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out + '.txt', 'parcial');
+    if (args.includes('-osrt')) fs.writeFileSync(out + '.srt', 'parcial');
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { ...options });
+    notifySpawn();
+    return child;
+  };
+  const transcriber = makeTranscriber(dir, { outDir, spawn: spawnFn });
+
+  const running = transcriber.run([{ file: source }], () => {});
+  await spawned;
+  await transcriber.cancel();
+  const results = await running;
+
+  assert.strictEqual(results.length, 0, 'nada pronto após cancelar');
+  assert.deepStrictEqual(
+    fs.readdirSync(outDir).filter((n) => /\.(txt|srt)$/.test(n)),
+    [],
+    'não pode sobrar .txt/.srt na pasta final',
+  );
+  assert.deepStrictEqual(
+    fs.readdirSync(outDir).filter((n) => n.startsWith('.voz-')),
+    [],
+    'os temporários devem ser apagados',
+  );
+});
+
+test('a trava de sessão bloqueia a outra operação durante toda a geração', () => {
+  const lock = new SessionLock();
+  // A geração segura a trava antes de carregar o motor…
+  assert.strictEqual(lock.acquire('gerar'), true);
+  assert.strictEqual(lock.busy, true);
+  // …e a transcrição é recusada tanto na carga quanto no encerramento…
+  assert.strictEqual(lock.acquire('transcrever'), false);
+  assert.strictEqual(lock.owner, 'gerar');
+  assert.strictEqual(lock.acquire('gerar'), false);
+  // …até a geração sair, quando a transcrição pode entrar.
+  lock.release('gerar');
+  assert.strictEqual(lock.busy, false);
+  assert.strictEqual(lock.acquire('transcrever'), true);
+  assert.strictEqual(lock.acquire('gerar'), false);
+  lock.release('transcrever');
+  assert.strictEqual(lock.owner, null);
 });
 
 test('caminho com espaço e acento funciona e cria a pasta de saída', async (t) => {

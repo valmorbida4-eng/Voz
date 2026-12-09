@@ -50,6 +50,41 @@ export interface TranscribeProgress {
   name: string;
 }
 
+/** Dono de uma sessão: geração de fala ou transcrição. */
+export type SessionOwner = 'gerar' | 'transcrever';
+
+/**
+ * Trava de sessão compartilhada entre geração e transcrição: as duas nunca
+ * rodam ao mesmo tempo. A geração segura a trava durante **toda** a operação —
+ * inclusive a carga do motor e o encerramento — e não apenas enquanto algum
+ * `Runner` está `busy`.
+ */
+export class SessionLock {
+  private holder: SessionOwner | null = null;
+
+  /** `true` enquanto qualquer das duas operações estiver em curso. */
+  get busy(): boolean {
+    return this.holder !== null;
+  }
+
+  /** Dono atual, ou `null` quando livre. */
+  get owner(): SessionOwner | null {
+    return this.holder;
+  }
+
+  /** Reserva a trava para `owner`; devolve `false` se já estiver ocupada. */
+  acquire(owner: SessionOwner): boolean {
+    if (this.holder !== null) return false;
+    this.holder = owner;
+    return true;
+  }
+
+  /** Libera a trava quando `owner` é o dono atual. */
+  release(owner: SessionOwner): void {
+    if (this.holder === owner) this.holder = null;
+  }
+}
+
 export interface TranscriberOptions {
   /** Executável `whisper-cli`. */
   exe: string;
@@ -199,23 +234,36 @@ export class Transcriber {
 
     try {
       let stderr = '';
-      const outBase = uniqueOutBase(
+      // Escreve primeiro num nome temporário e só publica (renomeia) os
+      // arquivos finais depois de dar certo: assim cancelar ou falhar não
+      // deixa `.txt`/`.srt` parciais na pasta de saída.
+      const finalBase = uniqueOutBase(
         this.outDir,
         path.basename(item.file, path.extname(item.file)),
         (p) => fs.existsSync(p),
+      );
+      const tmpBase = path.join(
+        this.outDir,
+        `.voz-whisper-${process.pid}-${Date.now()}-${fileIndex}`,
       );
       const args = buildWhisperArgs({
         exe: this.exe,
         model: this.model,
         input,
-        outBase,
+        outBase: tmpBase,
         lang: this.lang,
         srt: this.srt,
       });
 
-      const child = await this.runChild(this.exe, args, (chunk) => {
+      // O progresso vem em linhas; um bloco `data` pode trazer a linha
+      // dividida, então acumula por stream e só lê as linhas completas.
+      const buffers: { stdout: string; stderr: string } = { stdout: '', stderr: '' };
+      const child = await this.runChild(this.exe, args, (chunk, stream) => {
         stderr += chunk;
-        for (const line of chunk.split(/\r?\n/)) {
+        buffers[stream] += chunk;
+        const parts = buffers[stream].split(/\r?\n/);
+        buffers[stream] = parts.pop() ?? '';
+        for (const line of parts) {
           const percent = parseProgress(line);
           if (percent !== null) {
             onProgress({ fileIndex: fileIndex + 1, files, percent, elapsedSec: elapsed(), name });
@@ -223,30 +271,48 @@ export class Transcriber {
         }
       });
 
-      if (this.cancelRequested) return null;
+      if (this.cancelRequested) {
+        await this.cleanupTmp(tmpBase);
+        return null;
+      }
       if (child.spawnError) {
+        await this.cleanupTmp(tmpBase);
         return fail(`Falha ao executar o whisper-cli: ${child.spawnError.message}${tail(stderr)}`);
       }
       if (child.code !== 0) {
         const code = child.code === null ? 'desconhecido' : child.code;
+        await this.cleanupTmp(tmpBase);
         return fail(`whisper-cli terminou com código ${code}.${tail(stderr)}`);
       }
 
-      const txtPath = outBase + '.txt';
+      const tmpTxt = tmpBase + '.txt';
       let raw: string;
       try {
-        raw = await fs.promises.readFile(txtPath, 'utf8');
+        raw = await fs.promises.readFile(tmpTxt, 'utf8');
       } catch {
+        await this.cleanupTmp(tmpBase);
         return fail(`whisper-cli não gerou o arquivo de texto.${tail(stderr)}`);
+      }
+
+      // Publica os temporários como finais: só agora dá para ver na pasta.
+      const txtPath = finalBase + '.txt';
+      const srtPath = finalBase + '.srt';
+      try {
+        await fs.promises.rename(tmpTxt, txtPath);
+        if (this.srt) {
+          const tmpSrt = tmpBase + '.srt';
+          if (fs.existsSync(tmpSrt)) await fs.promises.rename(tmpSrt, srtPath);
+        }
+      } catch (err) {
+        await this.cleanupTmp(tmpBase);
+        await fs.promises.rm(txtPath, { force: true }).catch(() => undefined);
+        return fail(`Falha ao gravar a transcrição: ${errorMessage(err)}`);
       }
 
       const text = raw.replace(/^\uFEFF/, '').trim();
       const result: TranscribeResult = { file: item.file, txt: txtPath, elapsedSec: elapsed() };
 
-      if (this.srt) {
-        const srtPath = outBase + '.srt';
-        if (fs.existsSync(srtPath)) result.srt = srtPath;
-      }
+      if (this.srt && fs.existsSync(srtPath)) result.srt = srtPath;
       if (!text) {
         result.empty = true;
         return result;
@@ -256,6 +322,12 @@ export class Transcriber {
     } finally {
       if (temp) await fs.promises.rm(temp, { force: true }).catch(() => undefined);
     }
+  }
+
+  /** Apaga os arquivos temporários de saída (`<base>.txt`/`<base>.srt`). */
+  private async cleanupTmp(base: string): Promise<void> {
+    await fs.promises.rm(base + '.txt', { force: true }).catch(() => undefined);
+    await fs.promises.rm(base + '.srt', { force: true }).catch(() => undefined);
   }
 
   /** Converte o áudio para WAV 16 kHz mono no arquivo temporário indicado. */
@@ -291,7 +363,7 @@ export class Transcriber {
   private runChild(
     exe: string,
     args: string[],
-    onData: (chunk: string) => void,
+    onData: (chunk: string, stream: 'stdout' | 'stderr') => void,
   ): Promise<ChildResult> {
     return new Promise((resolve) => {
       let spawnError: Error | undefined;
@@ -311,8 +383,8 @@ export class Transcriber {
       this.current = child;
       child.stdout?.setEncoding('utf8');
       child.stderr?.setEncoding('utf8');
-      child.stdout?.on('data', onData);
-      child.stderr?.on('data', onData);
+      child.stdout?.on('data', (chunk: string) => onData(chunk, 'stdout'));
+      child.stderr?.on('data', (chunk: string) => onData(chunk, 'stderr'));
       child.once('error', (err) => {
         spawnError = err;
       });

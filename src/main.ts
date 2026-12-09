@@ -14,7 +14,7 @@ import {
   type Synth,
 } from './runner';
 import { PyWorker, type ProbeEngines } from './py_worker';
-import { Transcriber, type TranscribeResult } from './transcriber';
+import { SessionLock, Transcriber, type TranscribeResult } from './transcriber';
 import { ENGINES, TYPICAL_RTF, listVoices, offersOwnVoice, type EngineId } from './engines';
 import {
   checkResources,
@@ -56,6 +56,11 @@ let win: BrowserWindow | undefined;
 let config: Config;
 let runner: Runner | undefined;
 let transcriber: Transcriber | undefined;
+/**
+ * Trava compartilhada de geração/transcrição: vale durante toda a operação,
+ * incluindo a carga do motor e o encerramento (quando `runner.busy` é falso).
+ */
+const session = new SessionLock();
 let generationCancelled = false;
 let closeConfirmed = false;
 let closeInFlight = false;
@@ -523,7 +528,7 @@ async function chooseOutDir(): Promise<string | null> {
  */
 async function generate(input: Input): Promise<RunnerResult[]> {
   if (transcriber?.busy) throw new Error('Aguarde a transcrição terminar.');
-  if (runner?.busy) throw new Error('Já existe uma geração em andamento.');
+  if (session.busy) throw new Error('Já existe uma geração em andamento.');
   if (!config.outDir) throw new Error('Escolha a pasta de saída.');
 
   const infos = engineInfos();
@@ -597,6 +602,10 @@ async function generate(input: Input): Promise<RunnerResult[]> {
     totalChunks,
   });
 
+  // Segura a trava durante toda a operação: carga do motor, geração e
+  // encerramento. Sem isso, `runner.busy` fica falso na carga/descarga e a
+  // transcrição poderia começar em paralelo.
+  if (!session.acquire('gerar')) throw new Error('Já existe uma geração em andamento.');
   try {
     for (let index = 0; index < engines.length; index++) {
       if (generationCancelled) break;
@@ -657,6 +666,7 @@ async function generate(input: Input): Promise<RunnerResult[]> {
   } finally {
     runner = undefined;
     generationCancelled = false;
+    session.release('gerar');
   }
 }
 
@@ -682,11 +692,12 @@ function normalizeAudioFiles(input: Input): string[] {
 
 /**
  * Transcreve a fila de áudios com o `whisper-cli`. Nunca roda ao mesmo tempo que
- * a geração: recusa com "Aguarde a geração terminar." enquanto o Runner estiver
- * ocupado. O progresso vai ao renderizador pelo evento `transcribe-progress`.
+ * a geração: recusa com "Aguarde a geração terminar." enquanto a trava de sessão
+ * estiver ocupada (o que cobre a carga do motor e o encerramento). O progresso
+ * vai ao renderizador pelo evento `transcribe-progress`.
  */
 async function transcribe(input: Input): Promise<TranscribeResult[]> {
-  if (runner?.busy) throw new Error('Aguarde a geração terminar.');
+  if (session.busy) throw new Error('Aguarde a geração terminar.');
   if (transcriber?.busy) throw new Error('Já existe uma transcrição em andamento.');
   if (!config.whisperExe || !config.whisperModel) {
     throw new Error('Configure o whisper-cli e o modelo em Configurações.');
@@ -696,6 +707,7 @@ async function transcribe(input: Input): Promise<TranscribeResult[]> {
   const files = normalizeAudioFiles(input);
   if (files.length === 0) throw new Error('Nada para transcrever.');
 
+  if (!session.acquire('transcrever')) throw new Error('Aguarde a geração terminar.');
   const active = new Transcriber({
     exe: config.whisperExe,
     model: config.whisperModel,
@@ -712,6 +724,7 @@ async function transcribe(input: Input): Promise<TranscribeResult[]> {
     );
   } finally {
     if (transcriber === active) transcriber = undefined;
+    session.release('transcrever');
   }
 }
 

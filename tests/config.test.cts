@@ -130,3 +130,74 @@ test('applyCommon ignora caminho de Python vindo do renderizador', () => {
   const out = applyCommon(base, { python: path.join(os.tmpdir(), 'evil.exe') });
   assert.strictEqual(out.python, base.python);
 });
+
+// --- Whisper (Transcrição) -------------------------------------------------
+
+test('defaultConfig no Windows traz os caminhos e opções do Whisper', () => {
+  const cfg = defaultConfig(
+    defaultPaths('win32'),
+    path.join(os.tmpdir(), 'voz-docs'),
+    'win32',
+  );
+  assert.strictEqual(
+    cfg.whisperExe,
+    'C:\\whisper\\whisper.cpp\\build-vk\\bin\\Release\\whisper-cli.exe',
+  );
+  assert.strictEqual(cfg.whisperModel, 'C:\\models\\whisper\\ggml-large-v3-turbo.bin');
+  assert.strictEqual(cfg.whisperLang, 'pt');
+  assert.strictEqual(cfg.whisperSrt, true);
+});
+
+test('defaultConfig fora do Windows deixa os caminhos do Whisper vazios', () => {
+  const cfg = defaultConfig(
+    defaultPaths('linux'),
+    path.join(os.tmpdir(), 'voz-docs'),
+    'linux',
+  );
+  assert.strictEqual(cfg.whisperExe, '');
+  assert.strictEqual(cfg.whisperModel, '');
+});
+
+test('loadConfig aceita os caminhos absolutos do Whisper', () => {
+  const absExe = path.join(os.tmpdir(), 'whisper', 'whisper-cli.exe');
+  const absModel = path.join(os.tmpdir(), 'whisper', 'ggml-large-v3-turbo.bin');
+  const cfg = loadConfig(base, { whisperExe: absExe, whisperModel: absModel });
+  assert.strictEqual(cfg.whisperExe, absExe);
+  assert.strictEqual(cfg.whisperModel, absModel);
+});
+
+test('loadConfig com idioma inválido cai em pt e srt ausente fica true', () => {
+  const cfg = loadConfig(base, { whisperLang: 'xx' });
+  assert.strictEqual(cfg.whisperLang, 'pt');
+  assert.strictEqual(cfg.whisperSrt, true);
+});
+
+test('loadConfig aceita idioma auto e srt desligado', () => {
+  const cfg = loadConfig(base, { whisperLang: 'auto', whisperSrt: false });
+  assert.strictEqual(cfg.whisperLang, 'auto');
+  assert.strictEqual(cfg.whisperSrt, false);
+});
+
+test('loadConfig de config antiga sem campos do Whisper carrega sem erro', () => {
+  const cfg = loadConfig(base, { exe: base.exe, voice: 'padrao' });
+  assert.strictEqual(cfg.whisperLang, 'pt');
+  assert.strictEqual(cfg.whisperSrt, true);
+});
+
+test('applyCommon aceita idioma e srt, mas ignora os caminhos do Whisper', () => {
+  const out = applyCommon(base, {
+    whisperExe: path.join(os.tmpdir(), 'evil.exe'),
+    whisperModel: path.join(os.tmpdir(), 'evil.bin'),
+    whisperLang: 'auto',
+    whisperSrt: false,
+  });
+  assert.strictEqual(out.whisperExe, base.whisperExe);
+  assert.strictEqual(out.whisperModel, base.whisperModel);
+  assert.strictEqual(out.whisperLang, 'auto');
+  assert.strictEqual(out.whisperSrt, false);
+});
+
+test('isPathField reconhece os caminhos do Whisper', () => {
+  assert.strictEqual(isPathField('whisperExe'), true);
+  assert.strictEqual(isPathField('whisperModel'), true);
+});

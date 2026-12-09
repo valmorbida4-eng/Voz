@@ -8,8 +8,12 @@ const channels = new Set([
   'choose-file',
   'choose-texts',
   'choose-out-dir',
+  'choose-audio',
   'generate',
   'cancel',
+  'transcribe',
+  'transcribe-cancel',
+  'open-out-dir',
   'read-audio',
   'save-wav',
   'show-item',
@@ -27,6 +31,9 @@ contextBridge.exposeInMainWorld('voz', {
   },
   onProgress(listener: (progress: unknown) => void) {
     ipcRenderer.on('progress', (_event, progress: unknown) => listener(progress));
+  },
+  onTranscribeProgress(listener: (progress: unknown) => void) {
+    ipcRenderer.on('transcribe-progress', (_event, progress: unknown) => listener(progress));
   },
   onWarning(listener: (text: string) => void) {
     ipcRenderer.on('warning', (_event, text: string) => listener(text));

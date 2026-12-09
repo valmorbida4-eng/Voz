@@ -23,6 +23,17 @@
 <main>
   <div id="notice" class="notice" role="status" hidden></div>
 
+  <div id="resource-band" class="resource-band" role="status" hidden>
+    <span class="resource-band-icon" aria-hidden="true">⚠</span>
+    <span id="resource-band-text"></span>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="Seções do Voz">
+    <button id="tab-falar" class="tab" type="button" role="tab" aria-selected="true" aria-controls="panel-falar" tabindex="0">Falar</button>
+    <button id="tab-transcrever" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-transcrever" tabindex="-1">Transcrever</button>
+  </div>
+
+  <section id="panel-falar" class="panel" role="tabpanel" aria-labelledby="tab-falar" tabindex="0">
   <section class="block" aria-labelledby="h-texto">
     <h2 id="h-texto"><span class="step">1</span>Texto</h2>
     <textarea id="text" rows="6" spellcheck="true" placeholder="Cole aqui o texto que será lido em voz alta."></textarea>
@@ -42,10 +53,6 @@
     </div>
     <p id="engine-note" class="muted"></p>
     <p id="memory-line" class="muted">Memória: verificando…</p>
-    <div id="resource-band" class="resource-band" role="status" hidden>
-      <span class="resource-band-icon" aria-hidden="true">⚠</span>
-      <span id="resource-band-text"></span>
-    </div>
     <p id="voice-outro-label" class="row" hidden>
       <span class="muted">Arquivo de voz escolhido: <span id="voice-outro"></span></span>
       <button id="pick-voice" type="button">Escolher WAV</button>
@@ -60,6 +67,7 @@
       <button id="cancel" type="button" disabled>Cancelar</button>
     </div>
     <label class="check"><input id="regen" type="checkbox">Gerar de novo, sem reaproveitar</label>
+    <p id="generate-note" class="muted" hidden></p>
     <div id="progress-wrap" class="progress-wrap" hidden>
       <div id="ribbon" class="ribbon" role="progressbar" aria-label="Progresso da geração"></div>
       <p id="progress-text" class="muted"></p>
@@ -69,6 +77,48 @@
   <section class="block" aria-labelledby="h-resultados">
     <h2 id="h-resultados"><span class="step">4</span>Resultados</h2>
     <ul id="results" class="results"></ul>
+  </section>
+  </section>
+
+  <section id="panel-transcrever" class="panel" role="tabpanel" aria-labelledby="tab-transcrever" tabindex="0" hidden>
+    <section class="block" aria-labelledby="h-audio">
+      <h2 id="h-audio"><span class="step">1</span>Áudio</h2>
+      <div class="row">
+        <button id="open-audio" type="button">Abrir arquivos</button>
+        <span class="muted">Áudios que serão transcritos, na ordem da fila.</span>
+      </div>
+      <ul id="audio-queue" class="tags"></ul>
+    </section>
+
+    <section class="block" aria-labelledby="h-opcoes">
+      <h2 id="h-opcoes"><span class="step">2</span>Opções</h2>
+      <div class="opts-row">
+        <label class="voice-field">Idioma<select id="whisper-lang">
+          <option value="pt">Português</option>
+          <option value="auto">Detecção automática</option>
+        </select></label>
+        <fieldset class="saida">
+          <legend>Saída</legend>
+          <label class="check"><input id="whisper-txt" type="checkbox" checked disabled>.txt</label>
+          <label class="check"><input id="whisper-srt" type="checkbox">.srt</label>
+        </fieldset>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="h-transcrever">
+      <h2 id="h-transcrever"><span class="step">3</span>Transcrever</h2>
+      <div class="actions">
+        <button id="transcribe" class="primary big" type="button" disabled>Transcrever</button>
+        <button id="transcribe-cancel" type="button" disabled>Cancelar</button>
+      </div>
+      <p id="transcribe-note" class="muted"></p>
+      <p id="transcribe-progress" class="muted" role="status"></p>
+    </section>
+
+    <section class="block" aria-labelledby="h-transcricoes">
+      <h2 id="h-transcricoes"><span class="step">4</span>Resultados</h2>
+      <ul id="transcripts" class="results"></ul>
+    </section>
   </section>
 </main>
 
@@ -97,6 +147,15 @@
       <div class="field">
         <label for="out-dir">Pasta de saída</label>
         <div class="field-row"><input id="out-dir" spellcheck="false" readonly><button id="pick-out" type="button">Selecionar</button></div>
+      </div>
+      <h3 class="subsection">Transcrição</h3>
+      <div class="field">
+        <label for="cfg-whisper-exe">Executável do Whisper (whisper-cli)</label>
+        <div class="field-row"><input id="cfg-whisper-exe" spellcheck="false" readonly><button id="pick-whisper-exe" type="button">Selecionar</button></div>
+      </div>
+      <div class="field">
+        <label for="cfg-whisper-model">Modelo do Whisper (.bin)</label>
+        <div class="field-row"><input id="cfg-whisper-model" spellcheck="false" readonly><button id="pick-whisper-model" type="button">Selecionar</button></div>
       </div>
       <h3 class="subsection">Atualizações</h3>
       <p><span id="update-badge" class="pill" hidden>Nova versão disponível</span></p>

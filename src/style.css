@@ -134,6 +134,22 @@ body { margin: 0; color: var(--text); background: var(--bg); }
 .theme-item-check { visibility: hidden; }
 .theme-item.active .theme-item-check { visibility: visible; }
 
+/* --- Abas (Falar / Transcrever) ----------------------------------------- */
+.tabs { display: flex; gap: 4px; margin: 0 0 4px; border-bottom: 1px solid var(--line); }
+.tab {
+  margin-bottom: -1px;
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+}
+.tab:hover:not(:disabled) { background: var(--secondary); color: var(--text); }
+.tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.panel { display: block; }
+
 /* --- Conteúdo ------------------------------------------------------------ */
 main { max-width: 960px; margin-inline: auto; padding: 18px 20px 32px; }
 .block { padding-top: 18px; margin-top: 18px; border-top: 1px solid var(--line-soft); }
@@ -276,10 +292,17 @@ button:disabled { opacity: .45; cursor: default; }
 .result-main { display: flex; align-items: baseline; gap: 10px; }
 .result-name { margin-right: auto; overflow-wrap: anywhere; }
 .result-meta { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.result-meta[data-error="true"] { color: var(--error); }
+.result-meta[data-error="true"] { color: var(--error); white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .result audio { display: block; width: 100%; margin-top: 8px; }
 .result-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .result-actions button { padding: 6px 11px; font-size: 13px; }
+
+/* --- Transcrever --------------------------------------------------------- */
+.opts-row { display: flex; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
+.saida { margin: 0; padding: 0; border: 0; }
+.saida legend { padding: 0; margin-bottom: 2px; color: var(--muted); font-size: 13px; }
+.saida label.check { margin-top: 4px; margin-right: 14px; }
+.transcript-text { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* --- Configurações (sobreposição) --------------------------------------- */
 /* <dialog> nativo aberto com showModal(): foco preso, página inerte, Esc e

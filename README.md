@@ -1,11 +1,13 @@
 # Voz
 
-Aplicativo desktop de texto para fala com vários motores:
+Aplicativo desktop de texto para fala e de fala para texto com vários motores:
 
 - **Higgs** ([HiggsTTS.cpp](https://github.com/valmorbida4-eng/HiggsTTS.cpp),
   `higgs_cli`) — rápido na GPU;
 - **Chatterbox**, **Qwen3-TTS 0.6B Base** e **Kokoro**, que rodam em Python na
-  CPU por um worker local (`python/voz_worker.py`).
+  CPU por um worker local (`python/voz_worker.py`);
+- **Whisper** ([whisper.cpp](https://github.com/ggml-org/whisper.cpp),
+  `whisper-cli`) — transcreve áudio para texto na GPU (aba **Transcrever**).
 
 Usa **Electron 45**, HTML, CSS e TypeScript puro; o pacote não declara
 dependências npm de produção.
@@ -28,12 +30,14 @@ dependências npm de produção.
   `C:\higgs\vozes`. Tudo pode ser ajustado nas Configurações.
 - **Linux:** compile o HiggsTTS.cpp e aponte o `higgs_cli`, o modelo e o
   tokenizador nas Configurações (os campos começam vazios).
+- **Whisper (Transcrever):** o `whisper-cli` do whisper.cpp compilado com
+  Vulkan e um modelo `ggml-*.bin`; veja [Transcrever](#transcrever-fala--texto).
 
 ## Instalar e usar
 
 | Sistema | Pacote | Arquitetura |
 | --- | --- | --- |
-| Windows | `Voz-Setup-0.2.1-win-x64.exe` | x64 |
+| Windows | `Voz-Setup-0.3.0-win-x64.exe` | x64 |
 | Linux | AppImage, DEB ou RPM | x64 e ARM64 |
 
 No Windows, abra o instalador e use o menu Iniciar ou o atalho. No Linux,
@@ -68,13 +72,66 @@ Na tela:
   concluídos. A estimativa usa o RTF típico de cada motor, somado na
   sequência.
 - **Resultado:** player embutido e **Salvar WAV…**.
-- **Configurações** (recolhível): caminhos do Higgs e do Python, pasta de
-  saída e a verificação de atualizações.
+- **Configurações** (recolhível): caminhos do Higgs, do Python e do Whisper,
+  pasta de saída e a verificação de atualizações.
 
 A Voz **não controla o launcher**: a geração só gera. Nenhum serviço do
 launcher é consultado, iniciado ou parado pela Voz; quem escolhe o que fica
 rodando é o próprio launcher. A Voz nunca mata processos além do
 `higgs_cli`/worker Python desta geração e nunca passa `--temperature`.
+
+## Transcrever (fala → texto)
+
+A aba **Transcrever** converte arquivos de áudio em `.txt` (e `.srt`) com o
+`whisper-cli` do [whisper.cpp](https://github.com/ggml-org/whisper.cpp), na GPU
+por Vulkan. O processo nasce e morre **por arquivo** — nada de VRAM fica preso
+entre transcrições — e o áudio nunca sai da máquina.
+
+### Requisitos
+
+- **`whisper-cli` compilado com Vulkan.** No Windows o caminho padrão é
+  `C:\whisper\whisper.cpp\build-vk\bin\Release\whisper-cli.exe`; no Linux o
+  campo começa vazio. Para compilar:
+
+  ```powershell
+  git clone https://github.com/ggml-org/whisper.cpp C:\whisper\whisper.cpp
+  cd C:\whisper\whisper.cpp
+  cmake -B build-vk -DGGML_VULKAN=ON
+  cmake --build build-vk --config Release --target whisper-cli
+  ```
+
+  O executável sai em `build-vk\bin\Release\whisper-cli.exe`.
+- **Modelo `ggml-*.bin`.** O padrão é o `ggml-large-v3-turbo.bin` (~1,6 GB) em
+  `C:\models\whisper\`. Baixe com o script do próprio projeto:
+
+  ```powershell
+  cd C:\whisper\whisper.cpp
+  .\models\download-ggml-model.cmd large-v3-turbo
+  move models\ggml-large-v3-turbo.bin C:\models\whisper\
+  ```
+
+  O executável e o modelo ficam na seção **Transcrição** das Configurações; a
+  aba fica desabilitada com a razão quando algum não existe.
+- **ffmpeg (opcional).** WAV, MP3, FLAC e OGG vão direto ao `whisper-cli`.
+  M4A, MP4, OPUS, WEBM e AAC só entram com o `ffmpeg` no PATH, que converte
+  para WAV 16 kHz mono num arquivo temporário. Sem ele, o arquivo mostra
+  **"Formato não suportado sem o ffmpeg"** e a fila segue.
+
+### Como usar
+
+1. **Abrir arquivos** monta a fila (cada item tem × para remover).
+2. Escolha o **Idioma** (Português ou Automático) e a **Saída** (`.txt` e/ou
+   `.srt`).
+3. **Transcrever** mostra "arquivo F de G · % · tempo" e **Cancelar** mata só o
+   `whisper-cli` desta transcrição, por PID.
+4. Cada resultado mostra o texto, **Copiar** e **Abrir pasta**. Em cada
+   resultado da aba **Falar**, **Transcrever este áudio** leva aquele WAV para
+   a fila e começa — sem mexer na fila atual.
+
+Nunca sobrescreve: se a saída já existe, grava `nome (2).txt`, `nome (3).txt`…
+Gerar e transcrever **não rodam ao mesmo tempo**. A memória do Whisper (~2 GB
+de VRAM + 1 GB de RAM) entra no aviso de memória; é **só aviso**, transcrever
+continua liberado.
 
 ## Linha de comando
 

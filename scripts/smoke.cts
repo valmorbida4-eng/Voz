@@ -376,8 +376,224 @@ require("../build/main.js");
     assert.ok(metas[0].includes('RTF —'), metas[0]);
     assert.ok(metas[1].includes('1 de 3 trechos reaproveitados'), metas[1]);
 
+    // --- Aba Transcrever ----------------------------------------------------
+    // As duas abas existem com role=tab/tabpanel; a aba Falar começa selecionada
+    // e o painel Transcrever escondido. A aba Falar mantém todos os ids de antes.
+    assert.equal(await execute("document.querySelector('#tab-falar').getAttribute('role')"), "tab");
+    assert.equal(await execute("document.querySelector('#tab-transcrever').getAttribute('role')"), "tab");
+    assert.equal(await execute("document.querySelector('#panel-falar').getAttribute('role')"), "tabpanel");
+    assert.equal(await execute("document.querySelector('#panel-transcrever').getAttribute('role')"), "tabpanel");
+    assert.equal(await execute("document.querySelector('#tab-falar').getAttribute('aria-selected')"), "true");
+    assert.equal(await execute("document.querySelector('#tab-transcrever').getAttribute('aria-selected')"), "false");
+    assert.equal(await execute("document.querySelector('#panel-falar').hidden"), false);
+    assert.equal(await execute("document.querySelector('#panel-transcrever').hidden"), true);
+    for (const id of ["text", "voice", "engines", "generate", "cancel", "results", "queue", "out-dir"]) {
+      assert.equal(await execute(`document.querySelector('#${id}') !== null`), true, `aba Falar perdeu #${id}`);
+    }
+
+    // Troca de aba por clique e por setas ←/→ (tablist com foco móvel).
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    assert.equal(await execute("document.querySelector('#tab-transcrever').getAttribute('aria-selected')"), "true");
+    assert.equal(await execute("document.querySelector('#panel-falar').hidden"), true);
+    await execute("document.querySelector('#tab-transcrever').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}))");
+    await waitFor("document.querySelector('#panel-falar').hidden === false");
+    assert.equal(await execute("document.querySelector('#tab-falar').getAttribute('aria-selected')"), "true");
+    await execute("document.querySelector('#tab-falar').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}))");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    assert.equal(await execute("document.activeElement.id"), "tab-transcrever");
+
+    // Fila: sem áudios o Transcrever fica desabilitado com a razão.
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('Escolha')"));
+
+    // O diagnóstico de memória (faixa compartilhada) aparece na aba Transcrever,
+    // sem depender dos controles da aba Falar (issue 2). A visibilidade é
+    // aferida de fato (getClientRects), não só o atributo `hidden`: uma faixa
+    // dentro do painel Falar oculto teria `hidden === false` mesmo invisível.
+    const bandVisivel = "(() => { const b = document.querySelector('#resource-band'); return !!b && b.getClientRects().length > 0; })()";
+    const bandOculta = "(() => { const b = document.querySelector('#resource-band'); return !b || b.getClientRects().length === 0; })()";
+    sendResources({
+      ram: { free: 16 * GIB, total: 32 * GIB },
+      vram: { free: 1 * GIB, total: 8 * GIB },
+      engines: [],
+      check: {
+        level: "insuficiente",
+        mensagens: ["A GPU tem 1 GB livres e o Whisper precisa de cerca de 2 GB. Feche o que usa a GPU."],
+      },
+    });
+    await waitFor(bandVisivel);
+    assert.ok(await execute("document.querySelector('#resource-band-text').textContent.includes('Whisper')"));
+    // A faixa é compartilhada: continua efetivamente visível ao voltar para a aba Falar.
+    await execute("document.querySelector('#tab-falar').click()");
+    await waitFor("document.querySelector('#panel-falar').hidden === false");
+    assert.equal(await execute(bandVisivel), true, "a faixa precisa estar visível de fato na aba Falar");
+    sendResources({
+      ram: { free: 16 * GIB, total: 32 * GIB },
+      vram: { free: 8 * GIB, total: 8 * GIB },
+      engines: [],
+      check: { level: "ok", mensagens: [] },
+    });
+    await waitFor(bandOculta);
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+
+    // Abrir arquivos adiciona à fila; cada item tem × removível.
+    const audioA = path.join(directory, "reuniao.m4a");
+    const audioB = path.join(directory, "saida-voz.wav");
+    fs.writeFileSync(audioA, Buffer.alloc(0));
+    fs.writeFileSync(audioB, Buffer.alloc(0));
+    let audioPick = [audioA, audioB];
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: audioPick});
+    await execute("document.querySelector('#open-audio').click()");
+    await waitFor("document.querySelectorAll('#audio-queue .tag').length === 2");
+    assert.ok(await execute("document.querySelector('#audio-queue').textContent.includes('reuniao.m4a')"));
+    assert.ok(await execute("document.querySelector('#audio-queue').textContent.includes('saida-voz.wav')"));
+    assert.equal(await execute("document.querySelectorAll('#audio-queue .tag button').length"), 2);
+    // Caminhos preenchidos, mas inexistentes (state.whisper), mantêm o
+    // Transcrever desabilitado com a razão visível — mesmo com áudio na fila;
+    // quando o motor está disponível, libera (issue 1).
+    await execute("state.whisper = { available: false, reason: 'whisper-cli não encontrado no caminho configurado.' }; updateTranscribeButtons(); true");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('não encontrado')"));
+    await execute("state.whisper = { available: true, reason: null }; updateTranscribeButtons(); true");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), false);
+    await execute("document.querySelector('#audio-queue .tag button').click()");
+    await waitFor("document.querySelectorAll('#audio-queue .tag').length === 1");
+    assert.ok(await execute("document.querySelector('#audio-queue').textContent.includes('saida-voz.wav')"));
+    audioPick = [audioA];
+    await execute("document.querySelector('#open-audio').click()");
+    await waitFor("document.querySelectorAll('#audio-queue .tag').length === 2");
+
+    // Progresso simulado: "arquivo 1 de 2 · 43% · 0:52".
+    window.webContents.send("transcribe-progress", {fileIndex: 1, files: 2, percent: 43, elapsedSec: 52, name: "reuniao.m4a"});
+    await waitFor("document.querySelector('#transcribe-progress').textContent.includes('arquivo 1 de 2')");
+    assert.ok(await execute("document.querySelector('#transcribe-progress').textContent.includes('arquivo 1 de 2 · 43%')"));
+    assert.ok(await execute("document.querySelector('#transcribe-progress').textContent.includes('0:52')"));
+
+    // Resultado na tela: o texto transcrito com Copiar e Abrir pasta.
+    await execute(`(() => {
+      transcripts = [
+        { file: ${JSON.stringify(audioB)}, txt: ${JSON.stringify(audioB)}, text: 'Olá, este é o texto transcrito.', elapsedSec: 3 },
+        { file: ${JSON.stringify(audioA)}, txt: ${JSON.stringify(audioA)}, empty: true, elapsedSec: 1 },
+      ];
+      renderTranscripts();
+      return true;
+    })()`);
+    assert.ok(await execute("document.querySelector('#transcripts .transcript-text').textContent.includes('Olá, este é o texto transcrito.')"));
+    assert.ok(await execute("[...document.querySelectorAll('#transcripts .transcript-text')].some(n => n.textContent === 'Sem fala detectada')"));
+    assert.deepEqual(
+      await execute("[...document.querySelectorAll('#transcripts .result-actions button')].map(b => b.textContent)"),
+      ["Copiar", "Abrir pasta", "Copiar", "Abrir pasta"],
+    );
+
+    // Configurar o Whisper pela tela reavalia a disponibilidade no processo
+    // principal e recalcula os botões: com áudio na fila, escolher o executável
+    // e o modelo (arquivos de teste) e salvar libera o Transcrever; apagar o
+    // modelo e salvar de novo volta a bloquear com a razão (issue 1).
+    const fakeWhisper = path.join(directory, "whisper-cli.exe");
+    const fakeModel = path.join(directory, "ggml-teste.bin");
+    fs.writeFileSync(fakeWhisper, Buffer.alloc(0));
+    fs.writeFileSync(fakeModel, Buffer.alloc(0));
+    await execute("document.querySelector('#open-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').open === true");
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [fakeWhisper]});
+    await execute("document.querySelector('#pick-whisper-exe').click()");
+    await waitFor(`document.querySelector('#cfg-whisper-exe').value === ${JSON.stringify(fakeWhisper)}`);
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [fakeModel]});
+    await execute("document.querySelector('#pick-whisper-model').click()");
+    await waitFor(`document.querySelector('#cfg-whisper-model').value === ${JSON.stringify(fakeModel)}`);
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor(`state.config.whisperModel === ${JSON.stringify(fakeModel)} && state.whisper.available === true`);
+    assert.equal(await execute("state.config.whisperExe"), fakeWhisper, "salvar precisa sincronizar state.config");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), false, "salvar precisa recalcular os botões");
+
+    // Caminho preenchido, mas inexistente: some o modelo e salvar de novo.
+    fs.rmSync(fakeModel);
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor("state.whisper.available === false");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    assert.ok(await execute("document.querySelector('#transcribe-note').textContent.includes('Modelo do Whisper não encontrado')"));
+    // Recria o modelo e salva; o atalho adiante exige o motor disponível.
+    fs.writeFileSync(fakeModel, Buffer.alloc(0));
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor("state.whisper.available === true");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), false);
+    await execute("document.querySelector('#close-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').open === false");
+
+    // Atalho "Transcrever este áudio": transcreve só aquele WAV e não mexe na
+    // fila. O `invoke` é espionado só para não executar o whisper-cli de verdade.
+    await waitFor("busy === false");
+    await execute("document.querySelector('#tab-falar').click()");
+    await waitFor("document.querySelector('#panel-falar').hidden === false");
+    await execute(`(() => {
+      results = [{ name: 'gerado', out: ${JSON.stringify(audioB)}, ok: true, audioSec: 2, elapsedSec: 2 }];
+      renderResults();
+      return true;
+    })()`);
+    await execute(`(() => {
+      const original = invoke;
+      window.__transcribeCalls = [];
+      invoke = async function (channel, input) {
+        if (channel === 'transcribe') {
+          window.__transcribeCalls.push(input && input.files);
+          return (input.files || []).map(function (f) {
+            return { file: f, txt: f, text: 'Texto do atalho.', elapsedSec: 1 };
+          });
+        }
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await execute("document.querySelector('#results .result-actions button:last-child').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    await waitFor("document.querySelectorAll('#transcripts .result').length === 1");
+    assert.deepEqual(await execute("window.__transcribeCalls"), [[audioB]]);
+    assert.equal(await execute("audioQueue.length"), 2, "o atalho não pode mexer na fila");
+    assert.ok(await execute("document.querySelector('#transcripts').textContent.includes('Texto do atalho')"));
+
+    // Resultado de erro longo: a meta quebra em vez de esticar a linha (issue 2).
+    await execute(`(() => {
+      transcripts = [{
+        file: ${JSON.stringify(audioA)},
+        error: 'whisper-cli falhou (código 3): ' + 'não foi possível ler o modelo; verifique o caminho configurado. '.repeat(6),
+        elapsedSec: 12,
+      }];
+      renderTranscripts();
+      return true;
+    })()`);
+    assert.equal(await execute("document.querySelector('#transcripts .result-meta').dataset.error"), "true");
+
+    // Sem rolagem horizontal com a janela estreita (600 px).
+    window.setMinimumSize(360, 480);
+    window.setSize(600, 900);
+    await waitFor("window.innerWidth <= 600");
+    await execute("document.querySelector('#tab-transcrever').click()");
+    await waitFor("document.querySelector('#panel-transcrever').hidden === false");
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(
+      await execute("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"),
+      true,
+      "rolagem horizontal na aba Transcrever em 600 px",
+    );
+    // A meta de erro fica dentro do próprio resultado, sem estourar a largura.
+    assert.equal(
+      await execute("(() => { const m = document.querySelector('#transcripts .result-meta'); return m.scrollWidth <= m.clientWidth + 1; })()"),
+      true,
+      "a meta de erro não pode estourar a largura do resultado",
+    );
+
+    // Temas claro e escuro na aba Transcrever.
+    await execute("definirTema('claro')");
+    const corClaro = await execute("getComputedStyle(document.body).backgroundColor");
+    await execute("definirTema('escuro')");
+    const corEscuro = await execute("getComputedStyle(document.body).backgroundColor");
+    assert.notEqual(corClaro, corEscuro, "temas claro e escuro precisam diferir");
+    await execute("definirTema('sistema')");
+
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
-    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
+    console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (fila, progresso, resultado e atalho) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");
     app.exit(0);
   } catch (error) {
     console.error(error);

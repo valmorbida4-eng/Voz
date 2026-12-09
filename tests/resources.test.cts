@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const {
   GIB,
   ENGINE_NEEDS,
+  WHISPER_NEED,
   RAM_RESERVE,
   VRAM_RESERVE,
   gb,
@@ -15,6 +16,7 @@ const {
   readVram,
   neededFor,
   checkResources,
+  checkWhisper,
 } = require('../build/resources');
 
 test('ENGINE_NEEDS cobre todos os motores com valores aproximados', () => {
@@ -186,4 +188,45 @@ test('checkResources: sem medição ou sem motores nunca avisa', () => {
     checkResources(['higgs'], { free: 8 * GIB, total: 32 * GIB }, { free: null, total: 8 * GIB }).level,
     'ok',
   );
+});
+
+test('WHISPER_NEED estima 2 GB de VRAM e 1 GB de RAM', () => {
+  assert.deepStrictEqual(WHISPER_NEED, { ram: 1 * GIB, vram: 2 * GIB });
+});
+
+test('checkWhisper: VRAM insuficiente avisa citando o Whisper', () => {
+  const got = checkWhisper({ free: 8 * GIB, total: 32 * GIB }, { free: 1 * GIB, total: 8 * GIB });
+  assert.strictEqual(got.level, 'insuficiente');
+  assert.strictEqual(got.mensagens.length, 1);
+  const text = got.mensagens[0];
+  assert.ok(text.includes('GPU'), text);
+  assert.ok(text.includes('Whisper precisa de cerca de 2 GB'), text);
+  assert.ok(text.includes('1 GB'), text);
+});
+
+test('checkWhisper: RAM insuficiente avisa citando o Whisper', () => {
+  const got = checkWhisper({ free: 0.5 * GIB, total: 16 * GIB }, null);
+  assert.strictEqual(got.level, 'insuficiente');
+  assert.strictEqual(got.mensagens.length, 1);
+  const text = got.mensagens[0];
+  assert.ok(text.includes('RAM'), text);
+  assert.ok(text.includes('Whisper precisa de cerca de 1 GB'), text);
+});
+
+test('checkWhisper: atencao quando cabe no limite', () => {
+  const got = checkWhisper(
+    { free: 16 * GIB, total: 32 * GIB },
+    { free: (2 * GIB) + (VRAM_RESERVE / 2), total: 8 * GIB },
+  );
+  assert.strictEqual(got.level, 'atencao');
+});
+
+test('checkWhisper: ok quando sobra memória e nunca avisa sem medição', () => {
+  assert.deepStrictEqual(
+    checkWhisper({ free: 16 * GIB, total: 32 * GIB }, { free: 8 * GIB, total: 8 * GIB }),
+    { level: 'ok', mensagens: [] },
+  );
+  assert.deepStrictEqual(checkWhisper(null, null), { level: 'ok', mensagens: [] });
+  // VRAM medida apenas no total (free null): sem uso, não avisa.
+  assert.strictEqual(checkWhisper(null, { free: null, total: 8 * GIB }).level, 'ok');
 });

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { defaultPaths, estimate, MAX_CHARS, splitText, type DefaultPaths } from './tts';
 import {
   HiggsSynth,
@@ -13,15 +14,19 @@ import {
   type Synth,
 } from './runner';
 import { PyWorker, type ProbeEngines } from './py_worker';
+import { SessionLock, Transcriber, type TranscribeResult } from './transcriber';
 import { ENGINES, TYPICAL_RTF, listVoices, offersOwnVoice, type EngineId } from './engines';
 import {
   checkResources,
+  checkWhisper,
   readRam,
   readVram,
   type RamInfo,
+  type ResourceCheck,
   type VramInfo,
 } from './resources';
 import { parseArgs, type ParsedArgs } from './args';
+import { whisperUnavailableReason } from './whisper';
 import {
   applyCommon,
   defaultConfig,
@@ -53,6 +58,12 @@ const ENGINE_ORDER: EngineId[] = ['chatterbox', 'higgs', 'qwen', 'kokoro'];
 let win: BrowserWindow | undefined;
 let config: Config;
 let runner: Runner | undefined;
+let transcriber: Transcriber | undefined;
+/**
+ * Trava compartilhada de geração/transcrição: vale durante toda a operação,
+ * incluindo a carga do motor e o encerramento (quando `runner.busy` é falso).
+ */
+const session = new SessionLock();
 let generationCancelled = false;
 let closeConfirmed = false;
 let closeInFlight = false;
@@ -63,6 +74,8 @@ let sessionModel: string | undefined;
 let updateTimer: NodeJS.Timeout | undefined;
 let currentUpdate: Update | undefined;
 let verifiedAsset: { path: string; version: string; digest: string } | undefined;
+/** Caminho do `ffmpeg` no PATH, resolvido uma única vez (`null` = ausente). */
+let ffmpegPath: string | null | undefined;
 
 interface EngineInfo {
   id: EngineId;
@@ -102,6 +115,25 @@ function cacheDir(): string {
 
 function dataDir(): string {
   return app.getPath('userData');
+}
+
+/** Extensões oferecidas no diálogo de escolha de áudio. */
+const AUDIO_EXTS = ['wav', 'mp3', 'flac', 'ogg', 'm4a', 'mp4', 'opus', 'webm', 'aac'];
+
+/**
+ * Procura o `ffmpeg` no PATH (`where` no Windows, `which` nos demais) uma única
+ * vez por sessão. Ausente devolve `null`, sem erro.
+ */
+function findFfmpeg(): string | null {
+  if (ffmpegPath !== undefined) return ffmpegPath;
+  const cmd = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    const out = execFileSync(cmd, ['ffmpeg'], { encoding: 'utf8', windowsHide: true });
+    ffmpegPath = out.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null;
+  } catch {
+    ffmpegPath = null;
+  }
+  return ffmpegPath;
 }
 
 function baseDefaults(): DefaultPaths {
@@ -384,11 +416,28 @@ async function readRawResources(): Promise<{ ram: RamInfo | null; vram: VramInfo
 async function resourceState(input: Input) {
   const engines = selectedEngines(input);
   const { ram, vram } = await readRawResources();
-  return { ram, vram, engines, check: checkResources(engines, ram, vram) };
+  return { ram, vram, engines, check: mergeChecks(checkResources(engines, ram, vram), checkWhisper(ram, vram)) };
+}
+
+/** Junta dois diagnósticos num só, mantendo o pior nível e todas as mensagens. */
+function mergeChecks(a: ResourceCheck, b: ResourceCheck): ResourceCheck {
+  const rank = { ok: 0, atencao: 1, insuficiente: 2 } as const;
+  const level = rank[a.level] >= rank[b.level] ? a.level : b.level;
+  return { level, mensagens: [...a.mensagens, ...b.mensagens] };
+}
+
+/**
+ * Razão pela qual a transcrição está indisponível, ou `null` quando o
+ * `whisper-cli` e o modelo existem no disco. Vazios ou apontando para arquivo
+ * inexistente viram razão curta e humana exibida na tela.
+ */
+function whisperUnavailable(): string | null {
+  return whisperUnavailableReason(config.whisperExe, config.whisperModel, fs.existsSync);
 }
 
 async function appState() {
   ensureProbe();
+  const whisperReason = whisperUnavailable();
   return {
     config,
     defaults: baseDefaults(),
@@ -399,6 +448,7 @@ async function appState() {
     busy: Boolean(runner?.busy),
     platform: process.platform,
     maxChars: MAX_CHARS,
+    whisper: { available: whisperReason === null, reason: whisperReason },
   };
 }
 
@@ -466,6 +516,17 @@ async function chooseTexts(): Promise<{ name: string; path: string; text: string
   return items;
 }
 
+/** Diálogo nativo de escolha de áudios (multi) para a fila da aba Transcrever. */
+async function chooseAudio(): Promise<{ file: string; name: string }[]> {
+  if (!win) throw new Error('Janela indisponível.');
+  const result = await dialog.showOpenDialog(win, {
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Áudio', extensions: AUDIO_EXTS }],
+  });
+  if (result.canceled) return [];
+  return result.filePaths.map((file) => ({ file, name: path.basename(file) }));
+}
+
 async function chooseOutDir(): Promise<string | null> {
   if (!win) throw new Error('Janela indisponível.');
   const result = await dialog.showOpenDialog(win, {
@@ -487,7 +548,8 @@ async function chooseOutDir(): Promise<string | null> {
  * motor Python é descarregada (worker encerrado) antes do próximo.
  */
 async function generate(input: Input): Promise<RunnerResult[]> {
-  if (runner?.busy) throw new Error('Já existe uma geração em andamento.');
+  if (transcriber?.busy) throw new Error('Aguarde a transcrição terminar.');
+  if (session.busy) throw new Error('Já existe uma geração em andamento.');
   if (!config.outDir) throw new Error('Escolha a pasta de saída.');
 
   const infos = engineInfos();
@@ -561,6 +623,10 @@ async function generate(input: Input): Promise<RunnerResult[]> {
     totalChunks,
   });
 
+  // Segura a trava durante toda a operação: carga do motor, geração e
+  // encerramento. Sem isso, `runner.busy` fica falso na carga/descarga e a
+  // transcrição poderia começar em paralelo.
+  if (!session.acquire('gerar')) throw new Error('Já existe uma geração em andamento.');
   try {
     for (let index = 0; index < engines.length; index++) {
       if (generationCancelled) break;
@@ -621,6 +687,7 @@ async function generate(input: Input): Promise<RunnerResult[]> {
   } finally {
     runner = undefined;
     generationCancelled = false;
+    session.release('gerar');
   }
 }
 
@@ -631,14 +698,72 @@ function cancel(): { busy: boolean } {
   return { busy: Boolean(runner?.busy) };
 }
 
+/** Só arquivos de áudio absolutos e existentes entram na fila. */
+function normalizeAudioFiles(input: Input): string[] {
+  const list = Array.isArray(input.files) ? input.files : [];
+  const files: string[] = [];
+  for (const item of list) {
+    const value = trimmed(item);
+    if (!value || !path.isAbsolute(value)) continue;
+    if (!fs.existsSync(value)) continue;
+    files.push(value);
+  }
+  return files;
+}
+
 /**
- * Cancela a geração e AGUARDA o fim dos processos filhos (worker Python ou
- * higgs_cli) antes de continuar — inclusive na saída do app.
+ * Transcreve a fila de áudios com o `whisper-cli`. Nunca roda ao mesmo tempo que
+ * a geração: recusa com "Aguarde a geração terminar." enquanto a trava de sessão
+ * estiver ocupada (o que cobre a carga do motor e o encerramento). O progresso
+ * vai ao renderizador pelo evento `transcribe-progress`.
+ */
+async function transcribe(input: Input): Promise<TranscribeResult[]> {
+  if (session.busy) throw new Error('Aguarde a geração terminar.');
+  if (transcriber?.busy) throw new Error('Já existe uma transcrição em andamento.');
+  const indisponivel = whisperUnavailable();
+  if (indisponivel) throw new Error(indisponivel);
+  if (!config.outDir) throw new Error('Escolha a pasta de saída.');
+
+  const files = normalizeAudioFiles(input);
+  if (files.length === 0) throw new Error('Nada para transcrever.');
+
+  if (!session.acquire('transcrever')) throw new Error('Aguarde a geração terminar.');
+  const active = new Transcriber({
+    exe: config.whisperExe,
+    model: config.whisperModel,
+    lang: config.whisperLang,
+    srt: config.whisperSrt,
+    outDir: config.outDir,
+    ffmpeg: findFfmpeg(),
+  });
+  transcriber = active;
+  try {
+    return await active.run(
+      files.map((file) => ({ file })),
+      (p) => send('transcribe-progress', p),
+    );
+  } finally {
+    if (transcriber === active) transcriber = undefined;
+    session.release('transcrever');
+  }
+}
+
+/** Pede o cancelamento da transcrição sem esperar: usado pelo botão Cancelar. */
+function transcribeCancel(): { busy: boolean } {
+  void transcriber?.cancel().catch(() => undefined);
+  return { busy: Boolean(transcriber?.busy) };
+}
+
+/**
+ * Cancela a geração e a transcrição e AGUARDA o fim dos processos filhos (worker
+ * Python, higgs_cli ou whisper-cli) antes de continuar — inclusive na saída.
  */
 async function cancelGeneration(): Promise<void> {
-  if (!runner) return;
   generationCancelled = true;
-  await runner.cancel();
+  await Promise.all([
+    runner ? runner.cancel() : Promise.resolve(),
+    transcriber ? transcriber.cancel() : Promise.resolve(),
+  ]);
 }
 
 /** Centraliza a saída: cancelar a geração e esperar os filhos, uma vez só. */
@@ -673,6 +798,22 @@ async function saveWav(input: Input): Promise<string | null> {
   return result.filePath;
 }
 
+/**
+ * Abre a pasta de saída no gerenciador de arquivos. Com `path`, seleciona o
+ * arquivo indicado (quando existe); sem ele, abre a própria pasta.
+ */
+function openOutDir(input: Input): void {
+  const raw = trimmed(input.path);
+  if (raw) {
+    const file = allowedPath(raw);
+    if (fs.existsSync(file) && fs.statSync(file).isFile()) {
+      shell.showItemInFolder(file);
+      return;
+    }
+  }
+  if (config.outDir) void shell.openPath(config.outDir);
+}
+
 function handlers(): Record<string, (input: Input) => unknown> {
   return {
     state: () => appState(),
@@ -694,11 +835,15 @@ function handlers(): Record<string, (input: Input) => unknown> {
     },
     'choose-file': (input) => chooseFile(input),
     'choose-texts': () => chooseTexts(),
+    'choose-audio': () => chooseAudio(),
     'choose-out-dir': () => chooseOutDir(),
     generate: (input) => generate(input),
     cancel: () => cancel(),
+    transcribe: (input) => transcribe(input),
+    'transcribe-cancel': () => transcribeCancel(),
     'read-audio': (input) => readAudio(input),
     'save-wav': (input) => saveWav(input),
+    'open-out-dir': (input) => openOutDir(input),
     'show-item': (input) => {
       // Só abre no gerenciador de arquivos itens da pasta de saída ou do cache.
       const file = allowedPath(input.path);

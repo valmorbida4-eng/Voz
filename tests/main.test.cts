@@ -83,12 +83,26 @@ const fakeWhisperServerModule = { WhisperServer: FakeWhisperServer };
 const handlers: any = {};
 let mainWindow: any = null;
 
+/** Dublê da Session: guarda os handlers de permissão para serem exercitados. */
+class FakeSession {
+  requestHandler: any = null;
+  checkHandler: any = null;
+  setPermissionRequestHandler(fn: any) {
+    this.requestHandler = fn;
+  }
+  setPermissionCheckHandler(fn: any) {
+    this.checkHandler = fn;
+  }
+}
+
 class FakeWebContents {
   mainFrame: any;
   sent: any[];
+  session: FakeSession;
   constructor() {
     this.mainFrame = {};
     this.sent = [];
+    this.session = new FakeSession();
   }
   setWindowOpenHandler() {}
   on() {}
@@ -216,6 +230,37 @@ function invoke(channel, input) {
 test('o main carrega com os dublês', async () => {
   await waitFor(() => handlers['dictate-transcribe'] && handlers['save-config'] && mainWindow);
   assert.ok(mainWindow);
+});
+
+test('microfone e escrita na área de transferência são liberados só para a janela do Voz', async () => {
+  await waitFor(
+    () => mainWindow && mainWindow.webContents.session && mainWindow.webContents.session.requestHandler,
+  );
+  const ses = mainWindow.webContents.session;
+  const allowed = (contents: any, permission: string) =>
+    new Promise((resolve) => ses.requestHandler(contents, permission, resolve));
+
+  // Na janela confiável: microfone (ditado) e escrita na área de transferência
+  // (Copiar) passam. O Electron 45.4.1 pede `clipboard-read` no writeText; o
+  // `clipboard-sanitized-write` de outras versões também é aceito.
+  assert.strictEqual(await allowed(mainWindow.webContents, 'media'), true);
+  assert.strictEqual(await allowed(mainWindow.webContents, 'clipboard-read'), true);
+  assert.strictEqual(await allowed(mainWindow.webContents, 'clipboard-sanitized-write'), true);
+
+  // Qualquer outra origem é negada, mesmo para essas permissões.
+  const outraOrigem = {};
+  assert.strictEqual(await allowed(outraOrigem, 'media'), false);
+  assert.strictEqual(await allowed(outraOrigem, 'clipboard-read'), false);
+  assert.strictEqual(await allowed(outraOrigem, 'clipboard-sanitized-write'), false);
+
+  // Permissão não prevista é negada mesmo na janela do Voz.
+  assert.strictEqual(await allowed(mainWindow.webContents, 'geolocation'), false);
+
+  // A checagem (navigator.permissions) concorda com o pedido.
+  assert.strictEqual(ses.checkHandler(mainWindow.webContents, 'clipboard-read'), true);
+  assert.strictEqual(ses.checkHandler(mainWindow.webContents, 'clipboard-sanitized-write'), true);
+  assert.strictEqual(ses.checkHandler(outraOrigem, 'clipboard-read'), false);
+  assert.strictEqual(ses.checkHandler(outraOrigem, 'clipboard-sanitized-write'), false);
 });
 
 test('o ditado adquire a trava de sessão: gerar e transcrever são recusados durante ele', async () => {

@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {app, BrowserWindow, dialog} = require("electron");
+const {app, BrowserWindow, clipboard, dialog} = require("electron");
 
 // Perfil isolado: nada do perfil real do usuário é lido ou gravado.
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "voz-smoke-"));
@@ -636,11 +636,13 @@ require("../build/main.js");
       "o WAV enviado precisa ser 16 kHz, mono e 16 bits",
     );
 
-    // Copiar o texto ditado (área de transferência simulada).
-    await execute("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } }); true");
+    // Copiar usa a área de transferência REAL: a escrita precisa passar pelo
+    // handler de permissão (clipboard-read/clipboard-sanitized-write) do main.
+    window.focus();
+    await clipboard.writeText("");
     await execute("document.querySelector('#dictate-copy').click()");
     await waitFor("document.querySelector('#dictate-copy').textContent === 'Copiado'");
-    assert.equal(await execute("window.__copied"), 'texto ditado no Voz');
+    assert.equal(await clipboard.readText(), 'texto ditado no Voz', "a área de transferência precisa receber o texto ditado");
 
     // Enviar para Falar: preenche a caixa da aba Falar e troca de aba.
     await execute("document.querySelector('#dictate-to-speak').click()");
@@ -686,7 +688,89 @@ require("../build/main.js");
     await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
     await execute("window.__clock = 1000000 + 5 * 60 * 1000 + 1");
     await waitFor("document.querySelector('#dictate-text').value === 'limite atingido'", 240);
-    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "● Gravar", "o limite de 5 min precisa parar sozinho");
+    await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'", 240);
+
+    // Permissão atrasada: uma segunda pressão enquanto o microfone não chega
+    // cancela; o stream atrasado é descartado, sem gravação órfã nem transcrição,
+    // e o gerar fica reservado no intervalo.
+    window.webContents.send("engines", [{
+      id: "higgs", label: "Higgs", resource: "gpu", ownVoice: false, available: true,
+      reason: null, detail: null,
+    }]);
+    await waitFor("document.querySelector('#engines input[data-engine=\"higgs\"]:not([disabled])') !== null");
+    await execute(`(() => {
+      window.__micResolvers = [];
+      window.__micStops = 0;
+      window.__dictateCallsBefore = window.__dictateCalls.length;
+      const t = document.querySelector('#text');
+      t.value = 'bloqueio no intervalo do microfone';
+      t.dispatchEvent(new Event('input'));
+      const higgs = document.querySelector('#engines input[data-engine="higgs"]');
+      if (higgs && !higgs.checked) higgs.click();
+      dictateGetUserMedia = () => new Promise((resolve) => { window.__micResolvers.push(resolve); });
+      return true;
+    })()`);
+    await waitFor("document.querySelector('#generate').disabled === false");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("dictateStarting === true");
+    assert.equal(await execute("document.querySelector('#generate').disabled"), true, "gerar precisa ficar bloqueado enquanto o microfone não chega");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true, "transcrever precisa ficar bloqueado enquanto o microfone não chega");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("dictateStarting === false");
+    assert.equal(await execute("document.querySelector('#generate').disabled"), false, "cancelar o ditado precisa liberar o gerar");
+    // O microfone atrasado chega depois do cancelamento: precisa ser liberado.
+    await execute("window.__micResolvers[0]({ getTracks: () => [{ stop: () => { window.__micStops += 1; } }] })");
+    await waitFor("window.__micStops === 1");
+    assert.equal(await execute("dictating"), false, "o ditado cancelado não pode deixar gravação ativa");
+    assert.equal(await execute("window.__dictateCalls.length"), await execute("window.__dictateCallsBefore"), "o ditado cancelado não pode transcrever");
+
+    // Permissão atrasada, um único toque: ao chegar o microfone, grava normalmente.
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("dictateStarting === true");
+    await execute("window.__micResolvers[1]({ getTracks: () => [{ stop() {} }] })");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'");
+
+    // Parada e IPC pendentes: gerar/transcrever seguem bloqueados e o botão
+    // indica "Transcrevendo…" até o `finally` liberar.
+    await execute(`(() => {
+      window.__stopResolvers = [];
+      window.__ipcResolvers = [];
+      dictateGetUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+      dictateNewRecorder = () => ({
+        stop: () => new Promise((resolve) => { window.__stopResolvers.push(resolve); }),
+        cancel() {},
+      });
+      const original = invoke;
+      invoke = async function (channel, input) {
+        if (channel === 'dictate-transcribe') {
+          return new Promise((resolve) => { window.__ipcResolvers.push(() => resolve({ text: 'com parada pendente', elapsedSec: 2 })); });
+        }
+        return original(channel, input);
+      };
+      return true;
+    })()`);
+    await waitFor("document.querySelector('#generate').disabled === false && document.querySelector('#transcribe').disabled === false");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("document.querySelector('#dictate-toggle').textContent.includes('Parar')");
+    await execute("document.querySelector('#dictate-toggle').click()");
+    await waitFor("dictateStopping === true");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "Transcrevendo…", "parar precisa indicar a transcrição em andamento");
+    assert.equal(await execute("document.querySelector('#generate').disabled"), true, "gerar precisa seguir bloqueado durante a parada");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true, "transcrever precisa seguir bloqueado durante a parada");
+    // Libera o gravador: o WAV segue para o IPC, que fica pendente.
+    await execute("window.__stopResolvers[0]({ samples: new Float32Array(16000), sampleRate: 16000 })");
+    await waitFor("window.__ipcResolvers.length === 1");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(await execute("document.querySelector('#generate').disabled"), true, "gerar precisa seguir bloqueado com o IPC pendente");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true, "transcrever precisa seguir bloqueado com o IPC pendente");
+    assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "Transcrevendo…");
+    // Libera o IPC: o ditado conclui e libera o bloqueio.
+    await execute("window.__ipcResolvers[0]()");
+    await waitFor("document.querySelector('#dictate-text').value === 'com parada pendente'");
+    await waitFor("document.querySelector('#dictate-toggle').textContent === '● Gravar'");
+    assert.equal(await execute("document.querySelector('#generate').disabled"), false, "concluir o ditado precisa liberar o gerar");
 
     assert.deepEqual(consoleErrors, [], "Erros de console: " + consoleErrors.join(" | "));
     console.log("Electron", process.versions.electron, "— topo, memória (RAM/VRAM com faixa de atenção), configurações, fita de trechos, tema (sistema/claro/escuro), aba Transcrever (ditado, fila, progresso, resultado e atalho) e isolamento verificados; screenshots em docs/tela-0.2.0.png e docs/tela-0.2.0-claro.png.");

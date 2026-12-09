@@ -392,7 +392,7 @@ async function updateEstimate(): Promise<void> {
 function updateButtons(): void {
   const text = field<HTMLTextAreaElement>('text').value;
   const hasWork = queue.length > 0 || (text.trim().length > 0 && text.length <= maxChars());
-  const ready = !busy && !transcribing && !dictating && enginesReady() && hasWork;
+  const ready = !busy && !transcribing && !dictationActive() && enginesReady() && hasWork;
   const generate = field<HTMLButtonElement>('generate');
   generate.disabled = !ready;
   generate.textContent = busy ? 'Gerando…' : 'Gerar áudio';
@@ -802,7 +802,7 @@ function whisperUnavailableReason(): string {
 
 /** Habilita/desabilita Transcrever e Cancelar e mostra a razão quando bloqueado. */
 function updateTranscribeButtons(): void {
-  const pronto = !transcribing && !busy && !dictating && whisperReady() && audioQueue.length > 0;
+  const pronto = !transcribing && !busy && !dictationActive() && whisperReady() && audioQueue.length > 0;
   const botao = field<HTMLButtonElement>('transcribe');
   botao.disabled = !pronto;
   botao.textContent = transcribing ? 'Transcrevendo…' : 'Transcrever';
@@ -810,7 +810,7 @@ function updateTranscribeButtons(): void {
   let razao = '';
   if (audioQueue.length === 0) razao = 'Escolha um ou mais áudios para transcrever.';
   else if (!whisperReady()) razao = whisperUnavailableReason();
-  else if (dictating) razao = 'Aguarde o ditado terminar.';
+  else if (dictationActive()) razao = 'Aguarde o ditado terminar.';
   else if (busy) razao = 'Aguarde a geração terminar.';
   field('transcribe-note').textContent = transcribing ? '' : razao;
 }
@@ -936,7 +936,7 @@ function setTranscribing(next: boolean): void {
 
 /** Roda a transcrição para `files`; a fila da aba nunca é alterada aqui. */
 async function runTranscription(files: string[]): Promise<void> {
-  if (transcribing || busy || dictating) return;
+  if (transcribing || busy || dictationActive()) return;
   transcripts = [];
   renderTranscripts();
   clearNotice();
@@ -1014,8 +1014,21 @@ let dictateNewRecorder: (stream: MediaStream) => DictationRecorder = createDicta
 let dictateStartedAt = 0;
 let dictateTimer: number | undefined;
 let dictateRecorder: DictationRecorder | null = null;
-/** Impede uma segunda parada de atropelar a primeira (duas pressões rápidas). */
+/** Reserva o ditado enquanto o microfone não chega (bloqueia gerar/transcrever). */
+let dictateStarting = false;
+/** Está parando e transcrevendo; mantém o bloqueio até o `finally`. */
 let dictateStopping = false;
+/** Invalida um início cancelado antes de o microfone atrasado chegar. */
+let dictateStartToken = 0;
+
+/**
+ * Há ditado ativo em alguma fase: pedindo o microfone (`dictateStarting`),
+ * gravando (`dictating`) ou transcrevendo depois da parada (`dictateStopping`).
+ * Nessas fases, gerar e transcrever arquivos ficam bloqueados.
+ */
+function dictationActive(): boolean {
+  return dictateStarting || dictating || dictateStopping;
+}
 
 /**
  * Gravador com Web Audio: junta blocos de Float32 do microfone. O processador
@@ -1062,9 +1075,15 @@ function createDictationRecorder(stream: MediaStream): DictationRecorder {
   };
 }
 
-/** Mostra o botão (Gravar/Parar) e o relógio do ditado. */
+/** Mostra o botão (Gravar/Parar/Transcrevendo…) e o relógio do ditado. */
 function renderDictation(): void {
   const button = field<HTMLButtonElement>('dictate-toggle');
+  if (dictateStopping) {
+    button.textContent = 'Transcrevendo…';
+    button.setAttribute('aria-pressed', 'false');
+    field('dictate-timer').textContent = clock(0);
+    return;
+  }
   button.textContent = dictating ? '■ Parar' : '● Gravar';
   button.setAttribute('aria-pressed', String(dictating));
   field('dictate-timer').textContent = clock(
@@ -1082,38 +1101,64 @@ function updateDictateTimer(): void {
 
 /** Habilita/desabilita os controles do ditado conforme o estado. */
 function updateDictateButtons(): void {
-  field<HTMLButtonElement>('dictate-toggle').disabled = !dictating && (busy || transcribing);
+  // Na parada/transcrição fica desabilitado; ao reservar o microfone segue
+  // clicável para o segundo toque cancelar.
+  field<HTMLButtonElement>('dictate-toggle').disabled =
+    dictateStopping || (!dictationActive() && (busy || transcribing));
   const text = field<HTMLTextAreaElement>('dictate-text').value.trim();
   field<HTMLButtonElement>('dictate-copy').disabled = !text;
   field<HTMLButtonElement>('dictate-to-speak').disabled = !text;
 }
 
+/** Libera a reserva do microfone (sem invalidar tokens) e atualiza os controles. */
+function releaseDictateStart(): void {
+  dictateStarting = false;
+  renderDictation();
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
+}
+
 /** Abre o microfone e começa a gravar; falhas viram aviso na tela. */
 async function startDictation(): Promise<void> {
-  if (dictating || dictateStopping) return;
+  if (dictationActive()) return;
   if (busy || transcribing) {
     setStatus('Aguarde a geração ou a transcrição terminar.', true);
     return;
   }
+  // Reserva a exclusão antes do `await`: gerar/transcrever ficam bloqueados e um
+  // segundo toque cancela, em vez de abrir outra solicitação de microfone.
+  dictateStarting = true;
+  const token = ++dictateStartToken;
+  renderDictation();
+  updateButtons();
+  updateTranscribeButtons();
+  updateDictateButtons();
   let stream: MediaStream;
   try {
     stream = await dictateGetUserMedia({ audio: true });
   } catch {
+    if (token !== dictateStartToken) return; // início cancelado: ignora a falha
+    releaseDictateStart();
     setStatus('Microfone indisponível', true);
     return;
   }
-  // Duas pressões rápidas: o microfone pode chegar depois de um Parar pedido.
-  if (dictating || dictateStopping) {
+  // Revalida ao receber o microfone: o início pode ter sido cancelado (segunda
+  // pressão) ou outro bloqueio pode ter surgido enquanto ele não chegava.
+  if (token !== dictateStartToken || !dictateStarting || busy || transcribing) {
     stream.getTracks().forEach((track) => track.stop());
+    if (token === dictateStartToken) releaseDictateStart();
     return;
   }
   try {
     dictateRecorder = dictateNewRecorder(stream);
   } catch {
     stream.getTracks().forEach((track) => track.stop());
+    releaseDictateStart();
     setStatus('Microfone indisponível', true);
     return;
   }
+  dictateStarting = false;
   dictating = true;
   dictateStartedAt = dictateNow();
   renderDictation();
@@ -1127,18 +1172,20 @@ async function startDictation(): Promise<void> {
 /** Para a gravação, transcreve o WAV e mostra o texto no bloco Ditado. */
 async function stopDictation(): Promise<void> {
   if (!dictating || dictateStopping) return;
+  // Mantém o bloqueio (dictateStopping) durante a parada e a inferência para
+  // gerar/transcrever não disputarem a trava; só o `finally` libera.
   dictateStopping = true;
-  dictating = false;
   if (dictateTimer !== undefined) {
     window.clearInterval(dictateTimer);
     dictateTimer = undefined;
   }
+  const recorder = dictateRecorder;
+  dictateRecorder = null;
+  dictating = false;
   renderDictation();
   updateButtons();
   updateTranscribeButtons();
   updateDictateButtons();
-  const recorder = dictateRecorder;
-  dictateRecorder = null;
   try {
     if (!recorder) return;
     const { samples, sampleRate } = await recorder.stop();
@@ -1148,17 +1195,26 @@ async function stopDictation(): Promise<void> {
     field<HTMLTextAreaElement>('dictate-text').value = text;
     if (text) setStatus('Ditado concluído em ' + clock(result.elapsedSec) + '.');
     else setStatus('Não ouvi nada');
-    updateDictateButtons();
   } catch (err) {
     setStatus(message(err), true);
   } finally {
     dictateStopping = false;
+    renderDictation();
+    updateButtons();
+    updateTranscribeButtons();
+    updateDictateButtons();
   }
 }
 
 /** Cancela a gravação em curso e libera o microfone (ao sair do Voz). */
 function cancelDictation(): void {
-  if (!dictating && !dictateRecorder) return;
+  if (!dictating && !dictateStarting && !dictateRecorder) return;
+  // Cancela também um início pendente, invalidando o token para descartar o
+  // microfone que ainda vai chegar.
+  if (dictateStarting) {
+    dictateStartToken += 1;
+    dictateStarting = false;
+  }
   dictating = false;
   if (dictateTimer !== undefined) {
     window.clearInterval(dictateTimer);
@@ -1176,6 +1232,7 @@ function cancelDictation(): void {
 /** Alterna gravar/parar: usado pelo botão e pelo atalho global. */
 function toggleDictation(): void {
   if (dictating) void stopDictation();
+  else if (dictateStarting) cancelDictation();
   else void startDictation();
 }
 
@@ -1217,7 +1274,7 @@ async function openTexts(): Promise<void> {
 }
 
 async function runGeneration(): Promise<void> {
-  if (dictating) {
+  if (dictationActive()) {
     setStatus('Pare o ditado antes de gerar.', true);
     return;
   }

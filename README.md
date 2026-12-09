@@ -7,7 +7,8 @@ Aplicativo desktop de texto para fala e de fala para texto com vários motores:
 - **Chatterbox**, **Qwen3-TTS 0.6B Base** e **Kokoro**, que rodam em Python na
   CPU por um worker local (`python/voz_worker.py`);
 - **Whisper** ([whisper.cpp](https://github.com/ggml-org/whisper.cpp),
-  `whisper-cli`) — transcreve áudio para texto na GPU (aba **Transcrever**).
+  `whisper-cli` e `whisper-server`) — transcreve áudio para texto e **dita pelo
+  microfone** (aba **Transcrever**), na GPU ou na CPU.
 
 Usa **Electron 45**, HTML, CSS e TypeScript puro; o pacote não declara
 dependências npm de produção.
@@ -132,6 +133,71 @@ Nunca sobrescreve: se a saída já existe, grava `nome (2).txt`, `nome (3).txt`�
 Gerar e transcrever **não rodam ao mesmo tempo**. A memória do Whisper (~2 GB
 de VRAM + 1 GB de RAM) entra no aviso de memória; é **só aviso**, transcrever
 continua liberado.
+
+## Ditado (falar → texto)
+
+Na aba **Transcrever**, o bloco **Ditado** grava o microfone e transcreve a fala:
+clique em **● Gravar**, fale e clique em **■ Parar**. O texto aparece no campo
+logo abaixo, com **Copiar** e **Enviar para Falar** (leva o texto para a
+caixa da aba Falar). Cada ditado dura no máximo **5 minutos** — ao chegar no
+limite, a gravação para sozinha e transcreve. Enquanto grava, o botão e o relógio
+mostram o andamento.
+
+O atalho global **Ctrl+Alt+Espaço** (Configurações › Transcrição › **Atalho do
+ditado**) faz o mesmo com o Voz aberto, **mesmo minimizado**. Com o Voz
+minimizado, uma **janelinha flutuante** sem foco mostra "● Gravando 0:07 —
+Ctrl+Alt+Espaço para parar" e, ao final, os avisos por 3 s.
+
+Ao terminar, a opção **Colar no app em uso** (ligada por padrão) cola o texto no
+app em foco: o Voz guarda o que você tinha na área de transferência (texto, HTML
+e imagem), escreve o texto ditado, envia o `Ctrl+V` e restaura a área de
+transferência ~0,5 s depois. Se a janela do Voz estiver em foco ao terminar, o
+texto vai para o bloco **Ditado**, **sem** colar.
+
+### Motor e GPU/CPU
+
+O ditado usa o **`whisper-server`** do whisper.cpp, carregado **sob demanda** no
+primeiro ditado e reaproveitado nos seguintes (com o modelo já carregado, uma
+frase curta volta em poucos segundos). O servidor fica só em `127.0.0.1`, numa
+porta livre escolhida pelo Voz, e é encerrado por PID após **10 minutos
+ociosos**, ao sair do Voz e — **só no modo GPU** — antes de gerar ou transcrever
+arquivos, para liberar a VRAM. Na CPU esse fechamento prévio não é preciso.
+
+O executável fica ao lado do `whisper-cli` (mesma pasta) e é configurado em
+Configurações › Transcrição › **Servidor do Whisper (whisper-server)**; o padrão
+Windows é `C:\whisper\whisper.cpp\build-vk\bin\Release\whisper-server.exe`, e no
+Linux o campo começa vazio. Na mesma seção, **Rodar o Whisper na** escolhe
+**[GPU]** (padrão) ou **[CPU]** — a opção vale para o `whisper-cli` e o
+`whisper-server`. Na CPU o Whisper roda sem GPU (argumento `-ng`) e o aviso de
+memória passa a pedir ~2 GB de **RAM** em vez de VRAM. Trocar a opção reinicia o
+servidor, se estiver aberto.
+
+Para compilar o `whisper-server` junto do `whisper-cli` (mesmo projeto):
+
+```powershell
+cd C:\whisper\whisper.cpp
+cmake --build build-vk --config Release --target whisper-cli whisper-server
+```
+
+### Limitações do colar
+
+- **Windows:** o `Ctrl+V` sai por PowerShell com `SendInput`, sem instalar nada
+  (o texto vai só pela área de transferência, nunca na linha de comando). Apps
+  **elevados** (executados como administrador) podem bloquear o envio; nesse caso
+  o texto fica na área de transferência e aparece **"Texto copiado; cole com
+  Ctrl+V"**. Não é preciso rodar o Voz como administrador.
+- **Linux:** usa `wtype` (Wayland) ou `xdotool` (X11) quando existem; sem eles, o
+  texto só é copiado e aparece **"Texto copiado; cole com Ctrl+V"**.
+- Se a captura da área de transferência falhar, o Voz **não** mexe nela (nem
+  cola): o texto fica no bloco **Ditado** para você copiar à mão.
+- Se o atalho já estiver em uso por outro programa, as Configurações avisam e o
+  ditado continua pelo botão **Gravar**.
+
+Outros avisos: **"Não ouvi nada"** (nenhum texto reconhecido), **"Microfone
+indisponível"** (permissão negada ou sem microfone) e **"O servidor do Whisper
+não iniciou"**. O ditado usa a mesma trava de gerar e transcrever: **nunca roda
+junto** com eles. O microfone é liberado só para a janela do Voz; o WAV do
+ditado vai direto na requisição ao servidor local e **não é gravado em disco**.
 
 ## Linha de comando
 

@@ -3,6 +3,41 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+- **Ditado pelo microfone** (aba Transcrever): bloco **Ditado** com
+  **Gravar/Parar**, relógio de gravação e o texto ditado num campo com **Copiar**
+  e **Enviar para Falar** (leva o texto para a caixa da aba Falar). Cada ditado
+  dura no máximo **5 minutos** — ao atingir o limite, para sozinho e transcreve.
+- **Atalho global do ditado** (padrão `Ctrl+Alt+Espaço`, configurável em
+  Configurações › Transcrição › "Atalho do ditado"): inicia e para a gravação com
+  o Voz aberto, **mesmo minimizado**; aí uma janelinha flutuante sem foco mostra
+  a gravação ("● Gravando 0:07 — Ctrl+Alt+Espaço para parar") e os avisos por 3 s.
+  Atalho já em uso por outro programa → aviso nas Configurações, e o ditado segue
+  pelo botão.
+- **Colar no app em uso** (ligada por padrão): guarda a área de transferência
+  (texto, HTML e imagem), escreve o texto ditado, envia `Ctrl+V` ao app em foco e
+  **restaura** a área de transferência ~0,5 s depois. No Windows o `Ctrl+V` sai
+  por PowerShell com `SendInput` (sem instalar nada, sem o texto na linha de
+  comando); no Linux por `wtype`/`xdotool`. App elevado no Windows ou Linux sem
+  as ferramentas → o texto fica copiado com o aviso "Texto copiado; cole com
+  Ctrl+V". Com o Voz em foco, o texto vai só para o bloco Ditado.
+- **`whisper-server` sob demanda** para o ditado: sobe no primeiro ditado, é
+  reaproveitado nos seguintes e é encerrado por PID após 10 min ociosos, ao sair
+  do Voz e — só no modo GPU — antes de gerar ou transcrever arquivos. O servidor
+  roda só em `127.0.0.1`, numa porta livre escolhida pelo Voz.
+- **GPU ou CPU no Whisper** (Configurações › Transcrição › "Rodar o Whisper na"):
+  escolha **[GPU]** (padrão) ou **[CPU]**, valendo para o `whisper-cli` e o
+  `whisper-server`; na CPU o Whisper roda sem GPU (argumento `-ng`) e o aviso de
+  memória passa a pedir ~2 GB de RAM em vez de VRAM. Trocar a opção reinicia o
+  servidor, se estiver aberto.
+
+### Alterado
+- A permissão de microfone é liberada só para a janela do Voz. O ditado usa a
+  mesma trava de gerar/transcrever (nunca rodam juntos) e não grava áudio em
+  disco: o WAV 16 kHz vai direto na requisição ao servidor local.
+
 ## [0.3.0] - 2026-12-08
 
 ### Adicionado

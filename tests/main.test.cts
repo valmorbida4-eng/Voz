@@ -1,0 +1,283 @@
+'use strict';
+
+// Testa a orquestração do processo principal (main.ts) sem Electron: o módulo
+// `electron` e o `WhisperServer` são substituídos por dublês observáveis. Cobre
+// a trava de sessão do ditado e o reinício do servidor ao trocar GPU↔CPU.
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const Module = require('node:module');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// --- perfil isolado --------------------------------------------------------
+
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'voz-main-'));
+const userData = path.join(directory, 'userData');
+fs.mkdirSync(userData, { recursive: true });
+
+// Arquivos que só precisam existir para o ditado passar pela checagem de config.
+const fakeServerExe = path.join(directory, 'whisper-server.exe');
+const fakeModel = path.join(directory, 'ggml-teste.bin');
+fs.writeFileSync(fakeServerExe, '');
+fs.writeFileSync(fakeModel, '');
+
+// Config inicial: sem Python (não sonda) e sem checagem de atualização (sem rede).
+fs.writeFileSync(
+  path.join(userData, 'config.json'),
+  JSON.stringify({
+    python: '',
+    updateCheck: false,
+    whisperDevice: 'gpu',
+    whisperServer: fakeServerExe,
+    whisperModel: fakeModel,
+  }),
+);
+
+// --- dublês do WhisperServer ----------------------------------------------
+
+const serverInstances: any[] = [];
+/** Segura a inferência de um ditado até o teste liberar. */
+let transcribeGate: any = null;
+/** Segura o `stop()` de uma instância até o teste liberar. */
+let stopGate: any = null;
+
+class FakeWhisperServer {
+  options: any;
+  running: boolean;
+  stopped: number;
+  transcribeCalls: number;
+  constructor(options: any) {
+    this.options = options;
+    this.running = false;
+    this.stopped = 0;
+    this.transcribeCalls = 0;
+    serverInstances.push(this);
+  }
+
+  async transcribe() {
+    this.transcribeCalls += 1;
+    this.running = true;
+    if (transcribeGate) {
+      transcribeGate.started = true;
+      await transcribeGate.promise;
+    }
+    return { text: 'texto do ditado', elapsedSec: 0.1 };
+  }
+
+  async stop() {
+    this.stopped += 1;
+    this.running = false;
+    if (stopGate && stopGate.instance === this) {
+      stopGate.started = true;
+      await stopGate.promise;
+    }
+  }
+}
+
+const fakeWhisperServerModule = { WhisperServer: FakeWhisperServer };
+
+// --- dublê do Electron -----------------------------------------------------
+
+const handlers: any = {};
+let mainWindow: any = null;
+
+class FakeWebContents {
+  mainFrame: any;
+  sent: any[];
+  constructor() {
+    this.mainFrame = {};
+    this.sent = [];
+  }
+  setWindowOpenHandler() {}
+  on() {}
+  send(channel: string, payload: any) {
+    this.sent.push([channel, payload]);
+  }
+}
+
+class FakeBrowserWindow {
+  options: any;
+  webContents: any;
+  destroyed: boolean;
+  constructor(options: any) {
+    this.options = options;
+    this.webContents = new FakeWebContents();
+    this.destroyed = false;
+    mainWindow = this;
+  }
+  static getAllWindows() {
+    return mainWindow ? [mainWindow] : [];
+  }
+  on() {}
+  loadFile() {
+    return Promise.resolve();
+  }
+  isDestroyed() {
+    return this.destroyed;
+  }
+  isMinimized() {
+    return false;
+  }
+  restore() {}
+  show() {}
+  hide() {}
+  setAlwaysOnTop() {}
+  moveTop() {}
+  focus() {}
+  close() {
+    this.destroyed = true;
+  }
+  setMinimumSize() {}
+  setSize() {}
+}
+
+const fakeApp = {
+  requestSingleInstanceLock: () => true,
+  on: () => {},
+  whenReady: () => Promise.resolve(),
+  getPath: (name) => {
+    if (name === 'userData') return userData;
+    if (name === 'documents') return path.join(directory, 'documents');
+    return directory;
+  },
+  getAppPath: () => path.join(__dirname, '..'),
+  isPackaged: false,
+  quit: () => {},
+  getVersion: () => '0.0.0',
+  setPath: () => {},
+};
+
+const fakeElectron = {
+  app: fakeApp,
+  BrowserWindow: FakeBrowserWindow,
+  dialog: {
+    showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+    showSaveDialog: async () => ({ canceled: true }),
+    showMessageBox: async () => ({ response: 0 }),
+  },
+  ipcMain: {
+    handle: (channel, fn) => {
+      handlers[channel] = fn;
+    },
+  },
+  shell: { openExternal: () => {}, openPath: () => {}, showItemInFolder: () => {} },
+};
+
+// Injeta o dublê do Electron e o do WhisperServer antes de carregar o main.
+const whisperServerPath = require.resolve('../build/whisper-server.js');
+require.cache[whisperServerPath] = {
+  id: whisperServerPath,
+  filename: whisperServerPath,
+  loaded: true,
+  exports: fakeWhisperServerModule,
+} as any;
+
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === 'electron') return fakeElectron;
+  return originalLoad.call(this, request, parent, isMain);
+};
+
+require('../build/main.js');
+
+// Restaura o carregador e libera o módulo falso para não vazar a outros testes.
+Module._load = originalLoad;
+delete require.cache[whisperServerPath];
+
+/** Evento de IPC válido: vem da janela principal. */
+function evt() {
+  return { sender: mainWindow.webContents, senderFrame: mainWindow.webContents.mainFrame };
+}
+
+async function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail('tempo esgotado aguardando a condição');
+}
+
+/** Invoca um handler de IPC e devolve `{ ok, data }` ou `{ ok: false, message }`. */
+function invoke(channel, input) {
+  return handlers[channel](evt(), input ?? {});
+}
+
+// Aguarda o main registrar os handlers e criar a janela.
+test('o main carrega com os dublês', async () => {
+  await waitFor(() => handlers['dictate-transcribe'] && handlers['save-config'] && mainWindow);
+  assert.ok(mainWindow);
+});
+
+test('o ditado adquire a trava de sessão: gerar e transcrever são recusados durante ele', async () => {
+  let release;
+  transcribeGate = { started: false, promise: new Promise((resolve) => { release = resolve; }) };
+
+  // Dispara o ditado e segura a inferência.
+  const dictating = invoke('dictate-transcribe', { wav: new Uint8Array([1, 2, 3]) });
+  await waitFor(() => transcribeGate.started);
+
+  // Durante a inferência, gerar e transcrever precisam ser recusados.
+  const gen = await invoke('generate', {});
+  assert.strictEqual(gen.ok, false, 'gerar não pode começar no meio do ditado');
+  assert.match(gen.message, /geração em andamento/);
+
+  const tr = await invoke('transcribe', { files: [] });
+  assert.strictEqual(tr.ok, false, 'transcrever não pode começar no meio do ditado');
+  assert.match(tr.message, /Aguarde a geração terminar/);
+
+  // Libera a inferência: o ditado conclui e a trava é liberada.
+  release();
+  const done = await dictating;
+  transcribeGate = null;
+  assert.strictEqual(done.ok, true);
+  assert.strictEqual(done.data.text, 'texto do ditado');
+
+  // Com a trava livre, um novo ditado passa.
+  const again = await invoke('dictate-transcribe', { wav: new Uint8Array([1]) });
+  assert.strictEqual(again.ok, true);
+});
+
+test('trocar GPU→CPU ao salvar encerra o servidor aberto e aguarda antes do próximo', async () => {
+  // Garante um servidor GPU aberto (reaproveitado ou criado agora).
+  const first = await invoke('dictate-transcribe', { wav: new Uint8Array([1]) });
+  assert.strictEqual(first.ok, true);
+  const gpuServer = serverInstances[serverInstances.length - 1];
+  assert.strictEqual(gpuServer.options.device, 'gpu');
+  assert.strictEqual(gpuServer.running, true);
+  assert.strictEqual(gpuServer.stopped, 0);
+
+  // Segura o encerramento para provar que o salvamento aguarda o término.
+  let releaseStop;
+  stopGate = {
+    instance: gpuServer,
+    started: false,
+    promise: new Promise((resolve) => { releaseStop = resolve; }),
+  };
+
+  let savedSettled = false;
+  const saving = invoke('save-config', { whisperDevice: 'cpu' }).then((res) => {
+    savedSettled = true;
+    return res;
+  });
+  await waitFor(() => stopGate.started);
+  // Enquanto o servidor antigo não termina, o salvamento não conclui.
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.strictEqual(savedSettled, false, 'salvar precisa aguardar o encerramento do servidor');
+
+  releaseStop();
+  const saved = await saving;
+  stopGate = null;
+  assert.strictEqual(saved.ok, true);
+  assert.strictEqual(saved.data.whisperDevice, 'cpu');
+  assert.strictEqual(gpuServer.stopped, 1, 'salvar a troca precisa encerrar o servidor GPU');
+
+  // O próximo ditado cria um servidor novo, agora na CPU.
+  const second = await invoke('dictate-transcribe', { wav: new Uint8Array([1]) });
+  assert.strictEqual(second.ok, true);
+  const cpuServer = serverInstances[serverInstances.length - 1];
+  assert.notStrictEqual(cpuServer, gpuServer, 'precisa subir um servidor novo');
+  assert.strictEqual(cpuServer.options.device, 'cpu');
+});

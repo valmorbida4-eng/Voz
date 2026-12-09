@@ -153,6 +153,8 @@ export class WhisperServer {
   private port: number | null = null;
   private idleTimer: NodeJS.Timeout | undefined;
   private startTask: Promise<void> | null = null;
+  /** Muda a cada `stop()`: invalida uma subida em curso (evita órfão). */
+  private startToken = 0;
 
   constructor(options: WhisperServerOptions) {
     this.exe = options.exe;
@@ -188,35 +190,58 @@ export class WhisperServer {
   async transcribe(wav: Buffer): Promise<{ text: string; elapsedSec: number }> {
     const started = Date.now();
     await this.ensureRunning();
+    // Suspende a ociosidade enquanto a inferência roda: o timer agendado pela
+    // chamada anterior não pode encerrar o servidor no meio desta.
+    this.clearIdle();
     const port = this.port;
     if (port === null) throw new Error(NOT_STARTED);
 
     const { body, contentType } = multipart(wav);
-    let res: HttpResponse;
     try {
-      res = await this.request({
-        port,
-        method: 'POST',
-        path: '/inference',
-        headers: { 'Content-Type': contentType, 'Content-Length': String(body.length) },
-        body,
-      });
-    } catch (err) {
-      // A falha pode ser o processo ter morrido: encerra para o próximo subir outro.
-      await this.stop();
-      throw new Error(`Falha ao falar com o servidor do Whisper: ${message(err)}`);
-    }
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(`O servidor do Whisper respondeu com código ${res.status}.`);
-    }
+      let res: HttpResponse;
+      try {
+        res = await this.request({
+          port,
+          method: 'POST',
+          path: '/inference',
+          headers: { 'Content-Type': contentType, 'Content-Length': String(body.length) },
+          body,
+        });
+      } catch (err) {
+        // A falha pode ser o processo ter morrido: encerra para o próximo subir outro.
+        await this.stop();
+        throw new Error(`Falha ao falar com o servidor do Whisper: ${message(err)}`);
+      }
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`O servidor do Whisper respondeu com código ${res.status}.`);
+      }
 
-    this.scheduleIdle();
-    return { text: res.body.trim(), elapsedSec: elapsedSince(started) };
+      return { text: res.body.trim(), elapsedSec: elapsedSince(started) };
+    } finally {
+      // Reagenda a ociosidade mesmo quando a inferência falha: o processo vivo
+      // precisa do timer; se já foi encerrado, não há o que agendar.
+      if (this.running) this.scheduleIdle();
+    }
   }
 
-  /** Encerra o processo (se houver), por PID, e cancela a ociosidade. */
+  /**
+   * Encerra o processo (se houver), por PID, e cancela a ociosidade. Também
+   * cancela uma subida em curso: se `stop()` chega enquanto `findFreePort`
+   * ainda está resolvendo, o processo que nasceria depois é abortado.
+   */
   async stop(): Promise<void> {
+    this.startToken += 1;
     this.clearIdle();
+    const pending = this.startTask;
+    await this.killChildNow();
+    if (pending) {
+      await pending.catch(() => undefined);
+      await this.killChildNow();
+    }
+  }
+
+  /** Encerra o processo atual, se houver, por PID, e esquece a porta. */
+  private async killChildNow(): Promise<void> {
     const child = this.child;
     this.child = null;
     this.port = null;
@@ -227,18 +252,24 @@ export class WhisperServer {
 
   /** Garante um processo vivo, subindo um quando necessário (uma vez só). */
   private async ensureRunning(): Promise<void> {
-    if (this.running) return;
-    if (!this.startTask) {
-      this.startTask = this.start().finally(() => {
-        this.startTask = null;
-      });
+    if (this.startTask) {
+      await this.startTask;
+      return;
     }
+    if (this.running) return;
+    this.startTask = this.start().finally(() => {
+      this.startTask = null;
+    });
     await this.startTask;
   }
 
   /** Sobe o processo numa porta livre e espera ele ficar pronto. */
   private async start(): Promise<void> {
+    const token = this.startToken;
     const port = await findFreePort();
+    // `stop()` durante a escolha da porta: não subir nada, para não deixar
+    // um processo órfão que ninguém mais encerraria.
+    if (token !== this.startToken) throw new Error(NOT_STARTED);
     const args = buildServerArgs({ model: this.model, port, lang: this.lang, device: this.device });
     let child: ChildProcess;
     try {
@@ -253,7 +284,7 @@ export class WhisperServer {
     try {
       await this.waitReady(child, port);
     } catch (err) {
-      await this.stop();
+      await this.killChildNow();
       throw err;
     }
   }
@@ -281,7 +312,11 @@ export class WhisperServer {
       child.once('error', gone);
       const poll = (): void => {
         this.request({ port, method: 'GET', path: '/health' }).then(
-          () => finish(),
+          (res) => {
+            // Só um status saudável (2xx) conta como pronto: um 503, por
+            // exemplo, significa que o servidor ainda está subindo.
+            if (res.status >= 200 && res.status < 300) finish();
+          },
           () => undefined,
         );
       };

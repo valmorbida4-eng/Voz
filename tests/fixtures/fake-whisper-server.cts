@@ -35,6 +35,13 @@ async function main() {
   const startMs = Number(process.env.FAKE_WHISPER_SERVER_START_MS || 0);
   if (startMs > 0) await sleep(startMs);
 
+  // Quantas requisições de saúde responder com 503 antes de ficar saudável.
+  let health503 = Number(process.env.FAKE_WHISPER_SERVER_HEALTH_503_COUNT || 0);
+  // Demora da inferência (para provar que a ociosidade não a mata no meio).
+  const inferenceMs = Number(process.env.FAKE_WHISPER_SERVER_INFERENCE_MS || 0);
+  // Falha a primeira inferência com 500 (para provar o timer no `finally`).
+  let inferenceFailOnce = process.env.FAKE_WHISPER_SERVER_INFERENCE_FAIL_ONCE === '1';
+
   // Fica vivo sem nunca escutar: usado no teste de tempo-limite de subida.
   if (process.env.FAKE_WHISPER_SERVER_SILENT === '1') {
     console.log('whisper-server falso em silêncio');
@@ -45,6 +52,13 @@ async function main() {
   const server = http.createServer((req, res) => {
     const url = req.url || '';
     if (req.method === 'GET' && url.startsWith('/health')) {
+      // Servidor "subindo": ainda indisponível até responder 200.
+      if (health503 > 0) {
+        health503 -= 1;
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('indisponível');
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.end('ok');
       return;
@@ -52,13 +66,20 @@ async function main() {
     if (req.method === 'POST' && url.startsWith('/inference')) {
       const chunks: any[] = [];
       req.on('data', (chunk) => chunks.push(chunk));
-      req.on('end', () => {
+      req.on('end', async () => {
         const body = Buffer.concat(chunks);
         const hasFile = body.includes(Buffer.from('filename="audio.wav"'));
         const hasWav = body.includes(Buffer.from('RIFF'));
         if (!hasFile || !hasWav) {
           res.writeHead(400, { 'Content-Type': 'text/plain' });
           res.end('corpo inválido');
+          return;
+        }
+        if (inferenceMs > 0) await sleep(inferenceMs);
+        if (inferenceFailOnce) {
+          inferenceFailOnce = false;
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.end('falha simulada na inferência');
           return;
         }
         const text = process.env.FAKE_WHISPER_SERVER_TEXT ?? 'Olá mundo.';

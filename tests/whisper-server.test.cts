@@ -73,13 +73,23 @@ async function waitFor(predicate, timeoutMs = 3000) {
   assert.fail('tempo esgotado aguardando a condição');
 }
 
-/** Resolve quando o processo filho termina (ou após o prazo). */
-function waitExit(child, timeoutMs = 5000) {
+/** Resolve quando o processo filho termina; rejeita se não terminar no prazo. */
+function waitExit(child: any, timeoutMs = 5000): Promise<void> {
   if (child.exitCode !== null) return Promise.resolve();
-  return Promise.race([
-    once(child, 'exit'),
-    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
-  ]);
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('o processo filho não encerrou dentro do prazo'));
+    }, timeoutMs);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+/** Confirma que o filho realmente terminou (não apenas sumiu da referência). */
+function assertExited(child: any) {
+  assert.notStrictEqual(child.exitCode, null, 'o processo filho deveria ter terminado');
 }
 
 // --- argumentos ------------------------------------------------------------
@@ -151,6 +161,7 @@ test('idleMs encerra o processo ocioso', async () => {
   await waitFor(() => !server.running);
   assert.strictEqual(server.running, false);
   await waitExit(capture[0].child);
+  assertExited(capture[0].child);
 });
 
 test('stop encerra o processo em curso', async () => {
@@ -160,6 +171,25 @@ test('stop encerra o processo em curso', async () => {
   await server.stop();
   assert.strictEqual(server.running, false);
   await waitExit(capture[0].child);
+  assertExited(capture[0].child);
+});
+
+test('stop durante a escolha da porta não deixa processo órfão', async () => {
+  const { server, capture } = makeServer({ idleMs: 60000 });
+  // Dispara a subida e, antes de `findFreePort` resolver, pede para parar.
+  const pending = server.transcribe(wavBuffer()).catch((err) => err);
+  await server.stop();
+  try {
+    const err = await pending;
+    assert.ok(err instanceof Error, 'o ditado interrompido deve falhar');
+    // Nada pode ter nascido depois do stop (nem ficado órfão).
+    assert.strictEqual(capture.length, 0, 'nenhum processo pode subir após o stop');
+    assert.strictEqual(server.running, false);
+  } finally {
+    // Sem o cancelamento (bug), o processo nasce depois do stop; encerra aqui.
+    await server.stop();
+    if (capture[0]) await waitExit(capture[0].child);
+  }
 });
 
 test('servidor que não responde no tempo-limite avisa que não iniciou', async () => {
@@ -176,6 +206,7 @@ test('servidor que não responde no tempo-limite avisa que não iniciou', async 
   );
   assert.strictEqual(server.running, false);
   await waitExit(capture[0].child);
+  assertExited(capture[0].child);
 });
 
 test('processo morto entre chamadas: o próximo transcribe sobe outro', async () => {
@@ -187,6 +218,7 @@ test('processo morto entre chamadas: o próximo transcribe sobe outro', async ()
     const first = await server.transcribe(wavBuffer());
     assert.strictEqual(first.text, 'Olá mundo.');
     await waitExit(capture[0].child);
+    assertExited(capture[0].child);
     assert.strictEqual(server.running, false);
 
     const second = await server.transcribe(wavBuffer());
@@ -205,6 +237,9 @@ test('trocar device reinicia o servidor com os argumentos novos', async () => {
 
     await server.setDevice('cpu');
     assert.strictEqual(server.running, false, 'trocar o device deve encerrar');
+    // O processo antigo precisa ter terminado de fato antes de subir outro.
+    await waitExit(capture[0].child);
+    assertExited(capture[0].child);
 
     await server.transcribe(wavBuffer());
     assert.strictEqual(capture.length, 2);
@@ -214,6 +249,95 @@ test('trocar device reinicia o servidor com os argumentos novos', async () => {
     assert.strictEqual(capture.length, 2, 'trocar para o mesmo device não reinicia');
   } finally {
     await server.stop();
+  }
+});
+
+// --- ociosidade e saúde ----------------------------------------------------
+
+test('a ociosidade não encerra o servidor no meio de uma inferência', async () => {
+  const { server, capture } = makeServer({
+    env: { FAKE_WHISPER_SERVER_INFERENCE_MS: '800' },
+    idleMs: 50,
+  });
+  try {
+    // A primeira inferência agenda a ociosidade de 50 ms.
+    const first = await server.transcribe(wavBuffer());
+    assert.strictEqual(first.text, 'Olá mundo.');
+    // A segunda demora 800 ms: sem suspender a ociosidade, o timer de 50 ms
+    // encerraria o servidor no meio dela.
+    const second = await server.transcribe(wavBuffer());
+    assert.strictEqual(second.text, 'Olá mundo.');
+    assert.strictEqual(capture.length, 1, 'não pode subir outro processo no meio');
+  } finally {
+    await server.stop();
+    await waitExit(capture[0].child);
+  }
+});
+
+test('erro HTTP na inferência ainda reagenda a ociosidade', async () => {
+  const { server, capture } = makeServer({
+    env: { FAKE_WHISPER_SERVER_INFERENCE_FAIL_ONCE: '1' },
+    idleMs: 50,
+  });
+  try {
+    await assert.rejects(() => server.transcribe(wavBuffer()), /código 500/);
+    // O servidor continua vivo e precisa do timer para não ficar aberto para sempre.
+    assert.strictEqual(server.running, true);
+    await waitFor(() => !server.running);
+    assert.strictEqual(server.running, false);
+    await waitExit(capture[0].child);
+    assertExited(capture[0].child);
+  } finally {
+    // Sem o timer (bug), o `waitFor` falha; o stop aqui evita deixar o filho vivo.
+    await server.stop();
+    await waitExit(capture[0].child);
+  }
+});
+
+test('a saúde 503 não conta como pronta: espera responder 200', async () => {
+  const { server, capture } = makeServer({
+    env: { FAKE_WHISPER_SERVER_HEALTH_503_COUNT: '3' },
+    idleMs: 60000,
+  });
+  try {
+    const res = await server.transcribe(wavBuffer());
+    assert.strictEqual(res.text, 'Olá mundo.');
+    assert.strictEqual(capture.length, 1);
+  } finally {
+    await server.stop();
+    await waitExit(capture[0].child);
+  }
+});
+
+test('servidor que só responde 503 na saúde nunca é considerado pronto', async () => {
+  const { server, capture } = makeServer({
+    env: { FAKE_WHISPER_SERVER_HEALTH_503_COUNT: '100000' },
+    startTimeoutMs: 400,
+  });
+  try {
+    await assert.rejects(
+      () => server.transcribe(wavBuffer()),
+      (err) => {
+        assert.match(err.message, /O servidor do Whisper não iniciou/);
+        return true;
+      },
+    );
+    assert.strictEqual(server.running, false);
+    await waitExit(capture[0].child);
+    assertExited(capture[0].child);
+  } finally {
+    await server.stop();
+    if (capture[0]) await waitExit(capture[0].child);
+  }
+});
+
+test('waitExit rejeita quando o processo não encerra no prazo', async () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  try {
+    await assert.rejects(() => waitExit(child, 150), /não encerrou/);
+  } finally {
+    child.kill();
+    await once(child, 'exit');
   }
 });
 

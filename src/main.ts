@@ -449,25 +449,27 @@ function whisperServerKeyOf(): string {
 
 /**
  * Devolve o servidor do Whisper, criando-o sob demanda. Se algum campo que o
- * define mudou (ex.: trocar GPU↔CPU, outro modelo), encerra o antigo para o
- * próximo ditado subir com os argumentos novos.
+ * define mudou (ex.: trocar GPU↔CPU, outro modelo), encerra o antigo — e AGUARDA
+ * o término — antes de o próximo ditado subir com os argumentos novos.
  */
-function ensureWhisperServer(): WhisperServer {
+async function ensureWhisperServer(): Promise<WhisperServer> {
   const key = whisperServerKeyOf();
-  if (whisperServer && whisperServerKey !== key) {
-    void whisperServer.stop().catch(() => undefined);
-    whisperServer = undefined;
+  let server = whisperServer;
+  if (server && whisperServerKey !== key) {
+    await closeWhisperServer();
+    server = undefined;
   }
-  if (!whisperServer) {
+  if (!server) {
     whisperServerKey = key;
-    whisperServer = new WhisperServer({
+    server = new WhisperServer({
       exe: config.whisperServer,
       model: config.whisperModel,
       lang: config.whisperLang,
       device: config.whisperDevice,
     });
+    whisperServer = server;
   }
-  return whisperServer;
+  return server;
 }
 
 /** Encerra o servidor do Whisper, se estiver aberto. */
@@ -476,6 +478,15 @@ async function closeWhisperServer(): Promise<void> {
   whisperServer = undefined;
   whisperServerKey = '';
   if (server) await server.stop();
+}
+
+/**
+ * Encerra o servidor do Whisper quando a config que o define mudou desde
+ * `before` (ex.: trocar GPU↔CPU nas Configurações). Sem isto, o servidor
+ * antigo continuaria segurando a VRAM e só seria liberado no próximo ditado.
+ */
+async function closeWhisperServerIfChanged(before: string): Promise<void> {
+  if (whisperServer && whisperServerKeyOf() !== before) await closeWhisperServer();
 }
 
 async function appState() {
@@ -496,10 +507,14 @@ async function appState() {
 }
 
 /** `save-config` só aceita campos comuns; caminhos são ignorados. */
-function saveConfig(input: Input): Config {
+async function saveConfig(input: Input): Promise<Config> {
+  const before = whisperServerKeyOf();
   config = applyCommon(config, input);
   persistConfig();
   ensureProbe();
+  // Trocar idioma/device (ou qualquer campo do servidor) com o servidor aberto
+  // encerra o antigo e AGUARDA o término, em vez de deixá-lo segurando a VRAM.
+  await closeWhisperServerIfChanged(before);
   return config;
 }
 
@@ -533,9 +548,12 @@ async function chooseFile(input: Input): Promise<string | null> {
   if (!pathFieldOk(picked) || !path.isAbsolute(picked)) {
     throw new Error('Caminho inválido.');
   }
+  const before = whisperServerKeyOf();
   config = { ...config, [target]: picked };
   persistConfig();
   if (target === 'python') ensureProbe();
+  // Trocar o executável/modelo do Whisper pelo diálogo também reinicia o servidor.
+  await closeWhisperServerIfChanged(before);
   return picked;
 }
 
@@ -807,8 +825,9 @@ function transcribeCancel(): { busy: boolean } {
 }
 
 /**
- * Transcreve um WAV de ditado pelo `whisper-server` sob demanda. Recusa se
- * houver geração ou transcrição em curso (mesma trava de sessão). O
+ * Transcreve um WAV de ditado pelo `whisper-server` sob demanda. Adquire a
+ * mesma trava de sessão de gerar/transcrever — e a libera no `finally` — para
+ * que gerar ou transcrever arquivos não comece no meio da inferência. O
  * renderizador envia o WAV 16 kHz já pronto; aqui só vai ao servidor.
  */
 async function dictateTranscribe(input: Input): Promise<{ text: string; elapsedSec: number }> {
@@ -821,7 +840,15 @@ async function dictateTranscribe(input: Input): Promise<{ text: string; elapsedS
   if (!config.whisperModel || !fs.existsSync(config.whisperModel)) {
     throw new Error('Configure o modelo do Whisper em Configurações.');
   }
-  return ensureWhisperServer().transcribe(Buffer.from(wav));
+  if (!session.acquire('transcrever')) {
+    throw new Error('Aguarde o término da geração ou transcrição.');
+  }
+  try {
+    const server = await ensureWhisperServer();
+    return await server.transcribe(Buffer.from(wav));
+  } finally {
+    session.release('transcrever');
+  }
 }
 
 /**

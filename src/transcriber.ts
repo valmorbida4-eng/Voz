@@ -125,6 +125,29 @@ function tail(text: string): string {
   return '\n' + (trimmed.length > OUTPUT_TAIL ? trimmed.slice(-OUTPUT_TAIL) : trimmed);
 }
 
+/** Caracteres inválidos em nomes de arquivo (Windows). */
+const INVALID_NAME_CHARS = /[\\/:*?"<>|]/g;
+
+/**
+ * Nome-base seguro para a saída: remove separadores e caracteres inválidos,
+ * descarta pontos/espaços finais e nunca resulta em `.`, `..` ou vazio (um
+ * áudio chamado `...wav` tem nome-base `..` e escaparia da pasta).
+ */
+export function safeOutName(file: string): string {
+  const raw = path.basename(file, path.extname(file));
+  const cleaned = raw
+    .replace(INVALID_NAME_CHARS, '_')
+    .replace(/[\u0000-\u001f]/g, '')
+    .replace(/[. ]+$/, '');
+  return cleaned || 'transcricao';
+}
+
+/** `true` quando `target` fica dentro de `dir` (pelos caminhos absolutos). */
+function isInsideDir(dir: string, target: string): boolean {
+  const rel = path.relative(path.resolve(dir), path.resolve(target));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 /**
  * Fila de transcrição por arquivo: chama o `whisper-cli` uma vez por item,
  * lê o progresso do `-pp` e devolve o `.txt` (e `.srt`). Formatos fora do
@@ -234,14 +257,11 @@ export class Transcriber {
 
     try {
       let stderr = '';
-      // Escreve primeiro num nome temporário e só publica (renomeia) os
-      // arquivos finais depois de dar certo: assim cancelar ou falhar não
-      // deixa `.txt`/`.srt` parciais na pasta de saída.
-      const finalBase = uniqueOutBase(
-        this.outDir,
-        path.basename(item.file, path.extname(item.file)),
-        (p) => fs.existsSync(p),
-      );
+      // Escreve primeiro num nome temporário e só publica os arquivos finais
+      // depois de dar certo: assim cancelar ou falhar não deixa `.txt`/`.srt`
+      // parciais na pasta de saída. O nome-base é normalizado e conferido para
+      // nunca gravar fora de `outDir` (ex.: um áudio chamado "...wav").
+      const outName = this.safeOutBase(item.file);
       const tmpBase = path.join(
         this.outDir,
         `.voz-whisper-${process.pid}-${Date.now()}-${fileIndex}`,
@@ -294,25 +314,30 @@ export class Transcriber {
         return fail(`whisper-cli não gerou o arquivo de texto.${tail(stderr)}`);
       }
 
-      // Publica os temporários como finais: só agora dá para ver na pasta.
-      const txtPath = finalBase + '.txt';
-      const srtPath = finalBase + '.srt';
+      // Cancelar durante a leitura também descarta o item: o processo já
+      // terminou, mas o resultado do usuário não deve ser publicado.
+      if (this.cancelRequested) {
+        await this.cleanupTmp(tmpBase);
+        return null;
+      }
+
+      // Publica os temporários como finais sem nunca sobrescrever: cada destino
+      // é criado de forma exclusiva (link rígido) e, se surgir nesse meio-tempo,
+      // avança para o próximo sufixo.
+      const tmpSrt = tmpBase + '.srt';
+      const hasSrt = this.srt && fs.existsSync(tmpSrt);
+      let published: { txt: string; srt?: string };
       try {
-        await fs.promises.rename(tmpTxt, txtPath);
-        if (this.srt) {
-          const tmpSrt = tmpBase + '.srt';
-          if (fs.existsSync(tmpSrt)) await fs.promises.rename(tmpSrt, srtPath);
-        }
+        published = await this.publish(tmpTxt, hasSrt ? tmpSrt : null, outName);
       } catch (err) {
         await this.cleanupTmp(tmpBase);
-        await fs.promises.rm(txtPath, { force: true }).catch(() => undefined);
         return fail(`Falha ao gravar a transcrição: ${errorMessage(err)}`);
       }
 
       const text = raw.replace(/^\uFEFF/, '').trim();
-      const result: TranscribeResult = { file: item.file, txt: txtPath, elapsedSec: elapsed() };
+      const result: TranscribeResult = { file: item.file, txt: published.txt, elapsedSec: elapsed() };
 
-      if (this.srt && fs.existsSync(srtPath)) result.srt = srtPath;
+      if (published.srt) result.srt = published.srt;
       if (!text) {
         result.empty = true;
         return result;
@@ -321,6 +346,75 @@ export class Transcriber {
       return result;
     } finally {
       if (temp) await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Nome-base de saída (sem pasta nem extensão), normalizado e conferido para
+   * não escapar de `outDir`. Nomes inseguros caem para "transcricao".
+   */
+  private safeOutBase(file: string): string {
+    const name = safeOutName(file);
+    if (isInsideDir(this.outDir, path.join(this.outDir, name) + '.txt')) return name;
+    // Defensivo: nunca deve ocorrer, mas se ocorrer não gravamos fora da pasta.
+    return 'transcricao';
+  }
+
+  /**
+   * Publica o `.txt` (e o `.srt`) como finais sem nunca sobrescrever. Cada
+   * destino é criado de forma exclusiva; se ele aparecer nesse meio-tempo
+   * (EEXIST), avança para o próximo sufixo. Ao final, apaga os temporários.
+   */
+  private async publish(
+    tmpTxt: string,
+    tmpSrt: string | null,
+    name: string,
+  ): Promise<{ txt: string; srt?: string }> {
+    let createdTxt: string | null = null;
+    try {
+      for (;;) {
+        const base = uniqueOutBase(this.outDir, name, (p) => fs.existsSync(p));
+        const txt = base + '.txt';
+        if (!(await this.linkExclusive(tmpTxt, txt))) continue;
+        createdTxt = txt;
+        if (tmpSrt === null) {
+          await fs.promises.rm(tmpTxt, { force: true }).catch(() => undefined);
+          return { txt };
+        }
+        const srt = base + '.srt';
+        if (await this.linkExclusive(tmpSrt, srt)) {
+          await fs.promises.rm(tmpTxt, { force: true }).catch(() => undefined);
+          await fs.promises.rm(tmpSrt, { force: true }).catch(() => undefined);
+          return { txt, srt };
+        }
+        // O `.srt` do mesmo número surgiu: desfaz o `.txt` e tenta de novo.
+        await fs.promises.rm(txt, { force: true }).catch(() => undefined);
+        createdTxt = null;
+      }
+    } catch (err) {
+      if (createdTxt) await fs.promises.rm(createdTxt, { force: true }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /**
+   * Cria `dest` a partir de `src` sem sobrescrever. Devolve `false` quando o
+   * destino já existe (EEXIST); cai para cópia exclusiva quando o sistema não
+   * suporta link rígido (ex.: pasta de rede).
+   */
+  private async linkExclusive(src: string, dest: string): Promise<boolean> {
+    try {
+      await fs.promises.link(src, dest);
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      try {
+        await fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+        return true;
+      } catch (copyErr) {
+        if ((copyErr as NodeJS.ErrnoException).code === 'EEXIST') return false;
+        throw copyErr;
+      }
     }
   }
 

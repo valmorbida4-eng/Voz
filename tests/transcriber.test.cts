@@ -323,3 +323,102 @@ test('caminho com espaço e acento funciona e cria a pasta de saída', async (t)
   assert.ok(results[0].txt.startsWith(outDir));
   assert.ok(fs.existsSync(results[0].txt));
 });
+
+test('nome-base inseguro é normalizado e não grava fora da pasta de saída', async (t) => {
+  const dir = tempDir(t);
+  const outDir = path.join(dir, 'saida');
+  // "...wav" tem nome-base "..": sem normalizar, a saída escaparia da pasta.
+  const source = touch(path.join(dir, '...wav'));
+  const transcriber = makeTranscriber(dir, { outDir });
+
+  const results = await transcriber.run([{ file: source }], () => {});
+
+  assert.strictEqual(results[0].text, 'Olá mundo.');
+  assert.ok(results[0].txt, 'deve publicar o .txt');
+  const resolved = path.resolve(results[0].txt);
+  assert.ok(
+    resolved.startsWith(path.resolve(outDir) + path.sep),
+    `o destino ${resolved} deve ficar dentro de ${outDir}`,
+  );
+  assert.ok(fs.existsSync(results[0].txt));
+  // Nenhum arquivo pode ter sido criado fora da pasta de saída.
+  assert.strictEqual(
+    fs.readdirSync(dir).filter((n) => /\.(txt|srt)$/.test(n)).length,
+    0,
+    'nada de .txt/.srt fora da pasta de saída',
+  );
+});
+
+test('destino que surge durante a transcrição não é sobrescrito', async (t) => {
+  const dir = tempDir(t);
+  const outDir = path.join(dir, 'saida');
+  const source = touch(path.join(dir, 'r.wav'));
+  // O whisper-cli falso grava o temporário e então cria o destino final, que
+  // aparece depois de o nome ser escolhido e antes de publicar (concorrência).
+  const spawnFn = (exe, args, options: any = {}) => {
+    const out = args[args.indexOf('-of') + 1];
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out + '.txt', 'novo');
+    if (args.includes('-osrt')) fs.writeFileSync(out + '.srt', 'legenda nova');
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'r.txt'), 'antigo');
+    return spawn(process.execPath, ['-e', 'process.exit(0)'], { ...options });
+  };
+  const transcriber = makeTranscriber(dir, { outDir, spawn: spawnFn });
+
+  const results = await transcriber.run([{ file: source }], () => {});
+
+  assert.ok(
+    results[0].txt.endsWith('r (2).txt'),
+    `esperava publicar em "r (2).txt", veio ${results[0].txt}`,
+  );
+  assert.strictEqual(fs.readFileSync(path.join(outDir, 'r.txt'), 'utf8'), 'antigo');
+  assert.strictEqual(fs.readFileSync(results[0].txt, 'utf8'), 'novo');
+});
+
+test('cancelar durante a leitura do .txt não publica o item atual', async (t) => {
+  const dir = tempDir(t);
+  const outDir = path.join(dir, 'saida');
+  const source = touch(path.join(dir, 'audio.wav'));
+
+  // Segura a leitura do temporário para cancelar com a leitura pendente.
+  const fsPromises = fs.promises;
+  const originalReadFile = fsPromises.readFile;
+  let releaseRead: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releaseRead = () => resolve();
+  });
+  let notifyRead: () => void = () => {};
+  const readStarted = new Promise<void>((resolve) => {
+    notifyRead = () => resolve();
+  });
+  fsPromises.readFile = async (target: any, enc?: any) => {
+    if (typeof target === 'string' && target.includes('.voz-') && target.endsWith('.txt')) {
+      notifyRead();
+      await gate;
+    }
+    return originalReadFile(target, enc);
+  };
+  t.after(() => {
+    fsPromises.readFile = originalReadFile;
+  });
+
+  const transcriber = makeTranscriber(dir, { outDir });
+  const running = transcriber.run([{ file: source }], () => {});
+  await readStarted;
+  await transcriber.cancel();
+  releaseRead();
+  const results = await running;
+
+  assert.strictEqual(results.length, 0, 'o item em leitura não deve ser publicado');
+  assert.deepStrictEqual(
+    fs.readdirSync(outDir).filter((n) => /\.(txt|srt)$/.test(n)),
+    [],
+    'nada publicado na pasta final',
+  );
+  assert.deepStrictEqual(
+    fs.readdirSync(outDir).filter((n) => n.startsWith('.voz-')),
+    [],
+    'os temporários devem ser apagados',
+  );
+});

@@ -65,6 +65,11 @@ let whisperServer: WhisperServer | undefined;
 /** Assinatura do config que criou o servidor: mudou → sobe outro. */
 let whisperServerKey = '';
 /**
+ * Encerramento em curso do servidor do Whisper. Enquanto não terminar, um novo
+ * ditado espera, para nunca haver dois processos do Whisper ao mesmo tempo.
+ */
+let whisperServerClosing: Promise<void> | null = null;
+/**
  * Trava compartilhada de geração/transcrição: vale durante toda a operação,
  * incluindo a carga do motor e o encerramento (quando `runner.busy` é falso).
  */
@@ -453,6 +458,10 @@ function whisperServerKeyOf(): string {
  * o término — antes de o próximo ditado subir com os argumentos novos.
  */
 async function ensureWhisperServer(): Promise<WhisperServer> {
+  // Serializa com um encerramento em curso: se um servidor está sendo fechado
+  // (troca de GPU↔CPU, saída), espera ele terminar antes de subir outro — dois
+  // processos do Whisper não podem coexistir.
+  if (whisperServerClosing) await whisperServerClosing;
   const key = whisperServerKeyOf();
   let server = whisperServer;
   if (server && whisperServerKey !== key) {
@@ -460,14 +469,20 @@ async function ensureWhisperServer(): Promise<WhisperServer> {
     server = undefined;
   }
   if (!server) {
-    whisperServerKey = key;
-    server = new WhisperServer({
-      exe: config.whisperServer,
-      model: config.whisperModel,
-      lang: config.whisperLang,
-      device: config.whisperDevice,
-    });
-    whisperServer = server;
+    // Um encerramento que começou em paralelo (ex.: salvar a troca de device)
+    // precisa ter terminado antes de subir o novo.
+    if (whisperServerClosing) await whisperServerClosing;
+    server = whisperServer;
+    if (!server) {
+      whisperServerKey = key;
+      server = new WhisperServer({
+        exe: config.whisperServer,
+        model: config.whisperModel,
+        lang: config.whisperLang,
+        device: config.whisperDevice,
+      });
+      whisperServer = server;
+    }
   }
   return server;
 }
@@ -477,7 +492,18 @@ async function closeWhisperServer(): Promise<void> {
   const server = whisperServer;
   whisperServer = undefined;
   whisperServerKey = '';
-  if (server) await server.stop();
+  if (!server) {
+    // Já há um encerramento em curso: espera ele em vez de dar por encerrado.
+    if (whisperServerClosing) await whisperServerClosing;
+    return;
+  }
+  const closing = server.stop();
+  whisperServerClosing = closing;
+  try {
+    await closing;
+  } finally {
+    if (whisperServerClosing === closing) whisperServerClosing = null;
+  }
 }
 
 /**

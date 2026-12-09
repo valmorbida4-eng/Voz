@@ -281,3 +281,53 @@ test('trocar GPU→CPU ao salvar encerra o servidor aberto e aguarda antes do pr
   assert.notStrictEqual(cpuServer, gpuServer, 'precisa subir um servidor novo');
   assert.strictEqual(cpuServer.options.device, 'cpu');
 });
+
+test('ditado iniciado durante o encerramento espera o stop() antes de subir outro', async () => {
+  // Garante um servidor aberto e descobre o device atual para trocá-lo.
+  const first = await invoke('dictate-transcribe', { wav: new Uint8Array([1]) });
+  assert.strictEqual(first.ok, true);
+  const oldServer = serverInstances[serverInstances.length - 1];
+  assert.strictEqual(oldServer.running, true, 'deve haver um servidor aberto');
+  const newDevice = oldServer.options.device === 'gpu' ? 'cpu' : 'gpu';
+
+  // Segura o encerramento do servidor atual.
+  let releaseStop;
+  stopGate = {
+    instance: oldServer,
+    started: false,
+    promise: new Promise((resolve) => { releaseStop = resolve; }),
+  };
+
+  // A troca de device (save-config) dispara o encerramento e fica presa nele.
+  const saving = invoke('save-config', { whisperDevice: newDevice });
+  await waitFor(() => stopGate.started);
+
+  // Inicia OUTRO ditado ANTES de liberar o stop: ele precisa aguardar o término
+  // do servidor antigo, em vez de subir um segundo enquanto o primeiro encerra.
+  const countBefore = serverInstances.length;
+  let dictationSettled = false;
+  const dictating = invoke('dictate-transcribe', { wav: new Uint8Array([1]) }).then((res) => {
+    dictationSettled = true;
+    return res;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.strictEqual(
+    serverInstances.length,
+    countBefore,
+    'não pode subir outro servidor durante o encerramento',
+  );
+  assert.strictEqual(dictationSettled, false, 'o ditado precisa aguardar o encerramento');
+
+  // Libera o stop: o ditado segue e sobe UM servidor novo com o device novo.
+  releaseStop();
+  stopGate = null;
+  const saved = await saving;
+  assert.strictEqual(saved.ok, true);
+  const done = await dictating;
+  assert.strictEqual(done.ok, true);
+  assert.strictEqual(serverInstances.length, countBefore + 1, 'deve subir um único servidor novo');
+  const newServer = serverInstances[serverInstances.length - 1];
+  assert.notStrictEqual(newServer, oldServer);
+  assert.strictEqual(newServer.options.device, newDevice);
+  assert.strictEqual(oldServer.stopped, 1, 'o servidor antigo precisa ter sido encerrado uma vez');
+});

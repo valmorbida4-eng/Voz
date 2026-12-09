@@ -84,6 +84,8 @@ interface AppDefaults {
 }
 
 interface AppState {
+  /** Versão instalada do Voz (package.json). */
+  version: string;
   config: AppConfig;
   defaults: AppDefaults;
   engines: EngineInfo[];
@@ -602,6 +604,7 @@ function renderDictateShortcut(info: { warning: string | null }): void {
 
 async function loadState(): Promise<void> {
   state = await invoke<AppState>('state');
+  field('app-version').textContent = 'v' + state.version;
   // A sondagem do Python pode terminar enquanto o estado ainda carrega.
   if (pendingEngines) {
     state.engines = pendingEngines;
@@ -1471,7 +1474,12 @@ function renderUpdate(info: UpdateInfo | null): void {
   apply.disabled = true;
   badge.hidden = true;
   if (!info) return;
+  const top = field<HTMLButtonElement>('update-top');
+  top.hidden = true;
   if (info.status === 'available') {
+    top.hidden = false;
+    top.textContent = 'Atualizar para ' + info.version;
+    top.title = 'Baixa, confere o SHA-256 e instala a versão ' + info.version;
     availableUpdate = true;
     badge.hidden = false;
     badge.textContent = 'Nova versão disponível';
@@ -1593,6 +1601,11 @@ function wire(): void {
   field('save-config').addEventListener('click', () => void saveSettings());
   field('check-update').addEventListener('click', () => void checkUpdateNow());
   field('apply-update').addEventListener('click', () => void applyUpdate());
+  // Atalho visível no topo: abre as Configurações (onde aparece o andamento) e atualiza.
+  field('update-top').addEventListener('click', () => {
+    setSettingsOpen(true);
+    void applyUpdate();
+  });
   field('release-site').addEventListener('click', () => {
     void invoke('update-open-release').catch((err) => setStatus(message(err), true));
   });

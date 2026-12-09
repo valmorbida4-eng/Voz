@@ -68,6 +68,15 @@ require("../build/main.js");
     assert.equal(await execute("document.querySelector('#launcher-toggle') === null"), true);
     assert.equal(await execute("document.querySelector('#launcher-panel') === null"), true);
 
+    // Versão instalada visível no topo.
+    assert.equal(await execute("document.querySelector('#app-version').textContent"), 'v' + require('../package.json').version);
+    // Atualização disponível aparece no topo, fora das Configurações.
+    assert.equal(await execute("document.querySelector('#update-top').hidden"), true);
+    window.webContents.send('update', { status: 'available', current: '0.0.1', version: '9.9.9', tag: 'v9.9.9', url: 'https://github.com/valmorbida4-eng/Voz/releases/tag/v9.9.9' });
+    await waitFor("document.querySelector('#update-top').hidden === false && document.querySelector('#update-top').textContent === 'Atualizar para 9.9.9'");
+    window.webContents.send('update', { status: 'current', current: '0.0.1', url: '' });
+    await waitFor("document.querySelector('#update-top').hidden === true");
+
     // Seção 2: a linha de memória existe e é mostrada mesmo sem VRAM medida.
     assert.ok(await execute("document.querySelector('#memory-line').textContent.startsWith('Memória:')"));
 

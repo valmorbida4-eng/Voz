@@ -80,6 +80,9 @@ body { margin: 0; color: var(--text); background: var(--bg); }
 .voice-pill[data-state="error"] { border-color: var(--error); color: var(--error); }
 .voice-pill[data-state="done"] { color: var(--text); }
 
+.app-version { margin-left: 6px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.update-top { margin-left: auto; padding: 5px 11px; border-radius: 999px; background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-size: 13px; font-weight: 600; }
+.update-top:not([hidden]) + .voice-pill { margin-left: 0; }
 .icon-button { padding: 6px 10px; font-size: 18px; }
 
 /* --- Tema (canto direito da barra) -------------------------------------- */

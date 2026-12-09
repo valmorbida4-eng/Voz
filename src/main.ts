@@ -55,6 +55,7 @@ import {
   fetchUpdate,
   lastInstall,
   launchVerifiedUpdate,
+  version as appVersion,
   repository as updateRepository,
   type Update,
 } from './updates';
@@ -560,6 +561,7 @@ async function appState() {
   ensureProbe();
   const whisperReason = whisperUnavailable();
   return {
+    version: appVersion,
     config,
     defaults: baseDefaults(),
     engines: engineInfos(),

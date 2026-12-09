@@ -3,6 +3,13 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [0.4.1] - 2026-12-09
+
+### Corrigido
+- Atualização disponível agora aparece no topo da tela (botão "Atualizar para…"), não só nas Configurações.
+- Versão do Voz visível no topo.
+- `Voz.exe` identificado como Voz (nome, versão, empresa e ícone), não mais como Electron.
+
 ## [0.4.0] - 2026-12-09
 
 ### Adicionado

@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { type DefaultPaths } from './tts';
 import { defaultPython, isEngineId, type EngineId } from './engines';
-import { defaultWhisperPaths, type WhisperLang } from './whisper';
+import { defaultWhisperPaths, defaultWhisperServerPath, type WhisperDevice, type WhisperLang } from './whisper';
 
 export type VoiceKind = 'padrao' | 'alternativa' | 'outro';
 
@@ -24,10 +24,14 @@ export interface Config {
   whisperExe: string;
   /** Modelo `ggml-*.bin` do Whisper (aba Transcrever). */
   whisperModel: string;
+  /** Executável `whisper-server` do whisper.cpp (ditado). */
+  whisperServer: string;
   /** Idioma da transcrição: português fixo ou detecção automática. */
   whisperLang: WhisperLang;
   /** Gera também o `.srt` além do `.txt`. */
   whisperSrt: boolean;
+  /** Onde o Whisper roda: GPU (padrão) ou CPU. */
+  whisperDevice: WhisperDevice;
 }
 
 /**
@@ -43,6 +47,7 @@ export const PATH_FIELDS = [
   'python',
   'whisperExe',
   'whisperModel',
+  'whisperServer',
 ] as const;
 
 export type PathField = (typeof PATH_FIELDS)[number];
@@ -65,6 +70,13 @@ export function readVoice(raw: unknown): string | undefined {
 export function readWhisperLang(raw: unknown): WhisperLang | undefined {
   const value = trimmed(raw);
   if (value === 'pt' || value === 'auto') return value;
+  return undefined;
+}
+
+/** Onde o Whisper roda: `gpu` ou `cpu`; outra coisa é ignorada. */
+export function readWhisperDevice(raw: unknown): WhisperDevice | undefined {
+  const value = trimmed(raw);
+  if (value === 'gpu' || value === 'cpu') return value;
   return undefined;
 }
 
@@ -118,8 +130,10 @@ export function defaultConfig(
     updateCheck: true,
     whisperExe: whisper.exe,
     whisperModel: whisper.model,
+    whisperServer: defaultWhisperServerPath(platform),
     whisperLang: 'pt',
     whisperSrt: true,
+    whisperDevice: 'gpu',
   };
 }
 
@@ -157,6 +171,9 @@ export function loadConfig(base: Config, raw: unknown): Config {
 
   if (typeof input.whisperSrt === 'boolean') cfg.whisperSrt = input.whisperSrt;
 
+  const whisperDevice = readWhisperDevice(input.whisperDevice);
+  if (whisperDevice) cfg.whisperDevice = whisperDevice;
+
   return cfg;
 }
 
@@ -182,6 +199,9 @@ export function applyCommon(base: Config, raw: unknown): Config {
   if (whisperLang) cfg.whisperLang = whisperLang;
 
   if (typeof input.whisperSrt === 'boolean') cfg.whisperSrt = input.whisperSrt;
+
+  const whisperDevice = readWhisperDevice(input.whisperDevice);
+  if (whisperDevice) cfg.whisperDevice = whisperDevice;
 
   return cfg;
 }

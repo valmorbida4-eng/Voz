@@ -3,6 +3,9 @@ import * as path from 'path';
 /** Idioma da transcrição: português fixo ou detecção automática. */
 export type WhisperLang = 'pt' | 'auto';
 
+/** Onde o Whisper roda: GPU (padrão) ou CPU. */
+export type WhisperDevice = 'gpu' | 'cpu';
+
 /** Opções de uma chamada ao `whisper-cli` para um arquivo. */
 export interface WhisperOpts {
   /** Caminho do executável `whisper-cli`. */
@@ -17,6 +20,8 @@ export interface WhisperOpts {
   lang: WhisperLang;
   /** Gera também o `.srt` além do `.txt`. */
   srt: boolean;
+  /** Onde roda: GPU (padrão) ou CPU (acrescenta `-ng`). */
+  device: WhisperDevice;
 }
 
 /** Extensões que o `whisper-cli` lê direto. */
@@ -43,6 +48,7 @@ export function buildWhisperArgs(o: WhisperOpts): string[] {
   ];
   if (o.srt) args.push('-osrt');
   args.push('-of', o.outBase, '-pp', '-np');
+  if (o.device === 'cpu') args.push('-ng');
   return args;
 }
 
@@ -101,6 +107,17 @@ export function defaultWhisperPaths(platform: string): { exe: string; model: str
     };
   }
   return { exe: '', model: '' };
+}
+
+/**
+ * Caminho padrão do `whisper-server` (ditado). Windows traz o caminho ao lado
+ * do `whisper-cli`; nos demais sistemas fica vazio para o usuário apontar.
+ */
+export function defaultWhisperServerPath(platform: string): string {
+  if (platform === 'win32') {
+    return 'C:\\whisper\\whisper.cpp\\build-vk\\bin\\Release\\whisper-server.exe';
+  }
+  return '';
 }
 
 /**

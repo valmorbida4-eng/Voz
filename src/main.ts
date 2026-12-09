@@ -27,6 +27,7 @@ import {
 } from './resources';
 import { parseArgs, type ParsedArgs } from './args';
 import { whisperUnavailableReason } from './whisper';
+import { WhisperServer } from './whisper-server';
 import {
   applyCommon,
   defaultConfig,
@@ -59,6 +60,10 @@ let win: BrowserWindow | undefined;
 let config: Config;
 let runner: Runner | undefined;
 let transcriber: Transcriber | undefined;
+/** Servidor do Whisper sob demanda (ditado), reaproveitado entre ditados. */
+let whisperServer: WhisperServer | undefined;
+/** Assinatura do config que criou o servidor: mudou → sobe outro. */
+let whisperServerKey = '';
 /**
  * Trava compartilhada de geração/transcrição: vale durante toda a operação,
  * incluindo a carga do motor e o encerramento (quando `runner.busy` é falso).
@@ -416,7 +421,7 @@ async function readRawResources(): Promise<{ ram: RamInfo | null; vram: VramInfo
 async function resourceState(input: Input) {
   const engines = selectedEngines(input);
   const { ram, vram } = await readRawResources();
-  return { ram, vram, engines, check: mergeChecks(checkResources(engines, ram, vram), checkWhisper(ram, vram)) };
+  return { ram, vram, engines, check: mergeChecks(checkResources(engines, ram, vram), checkWhisper(ram, vram, config.whisperDevice)) };
 }
 
 /** Junta dois diagnósticos num só, mantendo o pior nível e todas as mensagens. */
@@ -433,6 +438,44 @@ function mergeChecks(a: ResourceCheck, b: ResourceCheck): ResourceCheck {
  */
 function whisperUnavailable(): string | null {
   return whisperUnavailableReason(config.whisperExe, config.whisperModel, fs.existsSync);
+}
+
+/** Assinatura dos campos que definem o servidor: modelo, idioma, exe e device. */
+function whisperServerKeyOf(): string {
+  return [config.whisperServer, config.whisperModel, config.whisperLang, config.whisperDevice].join(
+    '\u0000',
+  );
+}
+
+/**
+ * Devolve o servidor do Whisper, criando-o sob demanda. Se algum campo que o
+ * define mudou (ex.: trocar GPU↔CPU, outro modelo), encerra o antigo para o
+ * próximo ditado subir com os argumentos novos.
+ */
+function ensureWhisperServer(): WhisperServer {
+  const key = whisperServerKeyOf();
+  if (whisperServer && whisperServerKey !== key) {
+    void whisperServer.stop().catch(() => undefined);
+    whisperServer = undefined;
+  }
+  if (!whisperServer) {
+    whisperServerKey = key;
+    whisperServer = new WhisperServer({
+      exe: config.whisperServer,
+      model: config.whisperModel,
+      lang: config.whisperLang,
+      device: config.whisperDevice,
+    });
+  }
+  return whisperServer;
+}
+
+/** Encerra o servidor do Whisper, se estiver aberto. */
+async function closeWhisperServer(): Promise<void> {
+  const server = whisperServer;
+  whisperServer = undefined;
+  whisperServerKey = '';
+  if (server) await server.stop();
 }
 
 async function appState() {
@@ -623,6 +666,10 @@ async function generate(input: Input): Promise<RunnerResult[]> {
     totalChunks,
   });
 
+  // Libera a GPU antes de gerar (só vale no modo GPU): o servidor do Whisper
+  // não pode segurar a VRAM enquanto um motor de voz vai rodar.
+  if (config.whisperDevice === 'gpu') await closeWhisperServer();
+
   // Segura a trava durante toda a operação: carga do motor, geração e
   // encerramento. Sem isso, `runner.busy` fica falso na carga/descarga e a
   // transcrição poderia começar em paralelo.
@@ -727,12 +774,17 @@ async function transcribe(input: Input): Promise<TranscribeResult[]> {
   const files = normalizeAudioFiles(input);
   if (files.length === 0) throw new Error('Nada para transcrever.');
 
+  // Libera a GPU antes de transcrever arquivos (só vale no modo GPU): o
+  // servidor do Whisper não pode segurar a VRAM enquanto o `whisper-cli` roda.
+  if (config.whisperDevice === 'gpu') await closeWhisperServer();
+
   if (!session.acquire('transcrever')) throw new Error('Aguarde a geração terminar.');
   const active = new Transcriber({
     exe: config.whisperExe,
     model: config.whisperModel,
     lang: config.whisperLang,
     srt: config.whisperSrt,
+    device: config.whisperDevice,
     outDir: config.outDir,
     ffmpeg: findFfmpeg(),
   });
@@ -755,6 +807,24 @@ function transcribeCancel(): { busy: boolean } {
 }
 
 /**
+ * Transcreve um WAV de ditado pelo `whisper-server` sob demanda. Recusa se
+ * houver geração ou transcrição em curso (mesma trava de sessão). O
+ * renderizador envia o WAV 16 kHz já pronto; aqui só vai ao servidor.
+ */
+async function dictateTranscribe(input: Input): Promise<{ text: string; elapsedSec: number }> {
+  if (session.busy) throw new Error('Aguarde o término da geração ou transcrição.');
+  const wav = input.wav;
+  if (!(wav instanceof Uint8Array)) throw new Error('Áudio do ditado inválido.');
+  if (!config.whisperServer || !fs.existsSync(config.whisperServer)) {
+    throw new Error('Configure o whisper-server em Configurações.');
+  }
+  if (!config.whisperModel || !fs.existsSync(config.whisperModel)) {
+    throw new Error('Configure o modelo do Whisper em Configurações.');
+  }
+  return ensureWhisperServer().transcribe(Buffer.from(wav));
+}
+
+/**
  * Cancela a geração e a transcrição e AGUARDA o fim dos processos filhos (worker
  * Python, higgs_cli ou whisper-cli) antes de continuar — inclusive na saída.
  */
@@ -768,7 +838,12 @@ async function cancelGeneration(): Promise<void> {
 
 /** Centraliza a saída: cancelar a geração e esperar os filhos, uma vez só. */
 function shutdown(): Promise<void> {
-  if (!shutdownPromise) shutdownPromise = cancelGeneration();
+  if (!shutdownPromise) {
+    shutdownPromise = (async () => {
+      await cancelGeneration();
+      await closeWhisperServer();
+    })();
+  }
   return shutdownPromise;
 }
 
@@ -841,6 +916,7 @@ function handlers(): Record<string, (input: Input) => unknown> {
     cancel: () => cancel(),
     transcribe: (input) => transcribe(input),
     'transcribe-cancel': () => transcribeCancel(),
+    'dictate-transcribe': (input) => dictateTranscribe(input),
     'read-audio': (input) => readAudio(input),
     'save-wav': (input) => saveWav(input),
     'open-out-dir': (input) => openOutDir(input),

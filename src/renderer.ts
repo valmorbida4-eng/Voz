@@ -68,8 +68,10 @@ interface AppConfig {
   updateCheck: boolean;
   whisperExe: string;
   whisperModel: string;
+  whisperServer: string;
   whisperLang: 'pt' | 'auto';
   whisperSrt: boolean;
+  whisperDevice: 'gpu' | 'cpu';
 }
 
 interface AppDefaults {
@@ -555,6 +557,7 @@ function fillConfig(): void {
   field<HTMLInputElement>('out-dir').value = config.outDir;
   field<HTMLInputElement>('cfg-whisper-exe').value = config.whisperExe;
   field<HTMLInputElement>('cfg-whisper-model').value = config.whisperModel;
+  field<HTMLInputElement>('cfg-whisper-server').value = config.whisperServer;
   const voice = field<HTMLSelectElement>('voice');
   if (Array.from(voice.options).some((item) => item.value === config.voice)) {
     voice.value = config.voice;
@@ -563,6 +566,7 @@ function fillConfig(): void {
   field<HTMLInputElement>('update-check').checked = config.updateCheck;
   field<HTMLSelectElement>('whisper-lang').value = config.whisperLang;
   field<HTMLInputElement>('whisper-srt').checked = config.whisperSrt;
+  field<HTMLSelectElement>('whisper-device').value = config.whisperDevice;
   if (!field<HTMLInputElement>('paste-name').value) field<HTMLInputElement>('paste-name').value = 'voz';
   updateVoiceOutroVisibility();
   updateTranscribeButtons();
@@ -968,6 +972,7 @@ async function saveWhisperOptions(): Promise<void> {
   const patch = {
     whisperLang: field<HTMLSelectElement>('whisper-lang').value,
     whisperSrt: field<HTMLInputElement>('whisper-srt').checked,
+    whisperDevice: field<HTMLSelectElement>('whisper-device').value,
   };
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
@@ -1079,6 +1084,7 @@ async function saveSettings(): Promise<void> {
     updateCheck: field<HTMLInputElement>('update-check').checked,
     whisperLang: field<HTMLSelectElement>('whisper-lang').value,
     whisperSrt: field<HTMLInputElement>('whisper-srt').checked,
+    whisperDevice: field<HTMLSelectElement>('whisper-device').value,
   };
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
@@ -1192,6 +1198,7 @@ function wire(): void {
   });
   field('whisper-lang').addEventListener('change', () => void saveWhisperOptions());
   field('whisper-srt').addEventListener('change', () => void saveWhisperOptions());
+  field('whisper-device').addEventListener('change', () => void saveWhisperOptions());
   field('open-settings').addEventListener('click', () => setSettingsOpen(true));
   field('close-settings').addEventListener('click', () => setSettingsOpen(false));
   // Esc e clique fora fecham pelo closedby="any"; o foco volta ao ⚙.
@@ -1257,6 +1264,7 @@ function wire(): void {
   bindPick('pick-python', 'exe', 'python', 'cfg-python');
   bindPick('pick-whisper-exe', 'exe', 'whisperExe', 'cfg-whisper-exe');
   bindPick('pick-whisper-model', 'any', 'whisperModel', 'cfg-whisper-model');
+  bindPick('pick-whisper-server', 'exe', 'whisperServer', 'cfg-whisper-server');
 }
 
 window.voz.onProgress((progress) => {

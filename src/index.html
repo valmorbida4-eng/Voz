@@ -157,6 +157,17 @@
         <label for="cfg-whisper-model">Modelo do Whisper (.bin)</label>
         <div class="field-row"><input id="cfg-whisper-model" spellcheck="false" readonly><button id="pick-whisper-model" type="button">Selecionar</button></div>
       </div>
+      <div class="field">
+        <label for="cfg-whisper-server">Servidor do Whisper (whisper-server)</label>
+        <div class="field-row"><input id="cfg-whisper-server" spellcheck="false" readonly><button id="pick-whisper-server" type="button">Selecionar</button></div>
+      </div>
+      <div class="field">
+        <label for="whisper-device">Rodar o Whisper na</label>
+        <select id="whisper-device">
+          <option value="gpu">GPU</option>
+          <option value="cpu">CPU</option>
+        </select>
+      </div>
       <h3 class="subsection">Atualizações</h3>
       <p><span id="update-badge" class="pill" hidden>Nova versão disponível</span></p>
       <label class="check"><input id="update-check" type="checkbox">Verificar ao abrir e uma vez por dia</label>

@@ -171,10 +171,13 @@
       <div class="field">
         <label for="cfg-whisper-model">Modelo do Whisper (.bin)</label>
         <div class="field-row"><input id="cfg-whisper-model" spellcheck="false" readonly><button id="pick-whisper-model" type="button">Selecionar</button></div>
+        <p class="muted field-help">Baixe um modelo <code>ggml-*.bin</code> (ex.: <code>ggml-large-v3-turbo.bin</code>): <button id="download-whisper-model" class="link-button" type="button">modelos no Hugging Face</button></p>
       </div>
       <div class="field">
         <label for="cfg-whisper-server">Servidor do Whisper (whisper-server)</label>
         <div class="field-row"><input id="cfg-whisper-server" spellcheck="false" readonly><button id="pick-whisper-server" type="button">Selecionar</button></div>
+        <p class="muted field-help">O <code>whisper-server.exe</code> vem no pacote do whisper.cpp: <button id="download-whisper-server" class="link-button" type="button">releases do whisper.cpp no GitHub</button></p>
+        <p id="whisper-missing" class="warning-text" role="alert" hidden></p>
       </div>
       <div class="field">
         <label for="whisper-device">Rodar o Whisper na</label>

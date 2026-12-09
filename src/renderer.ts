@@ -1146,6 +1146,40 @@ function releaseDictateStart(): void {
 }
 
 /** Abre o microfone e começa a gravar; falhas viram aviso na tela. */
+interface DictationMissing {
+  item: 'server' | 'model';
+  path: string;
+  message: string;
+}
+
+/** Explica a falha do `getUserMedia` pelo nome do erro (captura do microfone). */
+function microphoneError(err: unknown): string {
+  const name = err instanceof Error || err instanceof DOMException ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'SecurityError')
+    return 'Microfone bloqueado: libere o acesso ao microfone para apps da área de trabalho nas Configurações de Privacidade do Windows.';
+  if (name === 'NotFoundError' || name === 'OverconstrainedError')
+    return 'Nenhum microfone encontrado. Conecte um microfone e tente de novo.';
+  if (name === 'NotReadableError' || name === 'AbortError')
+    return 'O Windows não conseguiu abrir o microfone. Feche apps que usam o microfone em modo exclusivo (DAW, amplificador virtual, chamadas) ou desative o modo exclusivo nas propriedades do dispositivo, e tente de novo.';
+  return 'Falha ao capturar o microfone: ' + message(err);
+}
+
+/** Mostra qual arquivo do Whisper falta e abre as Configurações no campo certo. */
+function showWhisperMissing(missing: DictationMissing): void {
+  setStatus(missing.message, true);
+  const note = field('whisper-missing');
+  note.textContent =
+    missing.message +
+    (missing.item === 'server'
+      ? ' Baixe o whisper.cpp pelo link abaixo do campo e selecione o whisper-server.exe.'
+      : ' Baixe um modelo .bin pelo link abaixo do campo e selecione-o.');
+  note.hidden = false;
+  setSettingsOpen(true);
+  const target = field<HTMLInputElement>(missing.item === 'server' ? 'cfg-whisper-server' : 'cfg-whisper-model');
+  target.scrollIntoView({ block: 'center' });
+  field<HTMLButtonElement>(missing.item === 'server' ? 'pick-whisper-server' : 'pick-whisper-model').focus();
+}
+
 async function startDictation(): Promise<void> {
   if (dictationActive()) return;
   if (busy || transcribing) {
@@ -1160,13 +1194,29 @@ async function startDictation(): Promise<void> {
   updateButtons();
   updateTranscribeButtons();
   updateDictateButtons();
+  // Antes de abrir o microfone: o whisper-server e o modelo existem?
+  let missing: DictationMissing | null = null;
+  try {
+    missing = await invoke<DictationMissing | null>('dictate-check');
+  } catch {
+    missing = null;
+  }
+  if (token !== dictateStartToken) return;
+  if (missing) {
+    releaseDictateStart();
+    showWhisperMissing(missing);
+    await notifyDictateResult({ notice: missing.item === 'server' ? 'Falta o whisper-server' : 'Falta o modelo do Whisper' });
+    return;
+  }
+  field('whisper-missing').hidden = true;
   let stream: MediaStream;
   try {
     stream = await dictateGetUserMedia({ audio: true });
-  } catch {
+  } catch (err) {
     if (token !== dictateStartToken) return; // início cancelado: ignora a falha
     releaseDictateStart();
-    setStatus('Microfone indisponível', true);
+    const text = microphoneError(err);
+    setStatus(text, true);
     // Minimizado, a faixa da janela não aparece: o principal mostra na janelinha.
     await notifyDictateResult({ notice: 'Microfone indisponível' });
     return;
@@ -1180,11 +1230,11 @@ async function startDictation(): Promise<void> {
   }
   try {
     dictateRecorder = dictateNewRecorder(stream);
-  } catch {
+  } catch (err) {
     stream.getTracks().forEach((track) => track.stop());
     releaseDictateStart();
-    setStatus('Microfone indisponível', true);
-    await notifyDictateResult({ notice: 'Microfone indisponível' });
+    setStatus('Falha ao iniciar o gravador de áudio: ' + message(err), true);
+    await notifyDictateResult({ notice: 'Falha no gravador' });
     return;
   }
   dictateStarting = false;
@@ -1265,8 +1315,8 @@ async function stopDictation(): Promise<void> {
     // texto fica só no bloco Ditado.
     await notifyDictateResult({ text });
   } catch (err) {
-    setStatus(message(err), true);
-    await notifyDictateResult({ error: message(err) });
+    setStatus('Falha no Whisper: ' + message(err), true);
+    await notifyDictateResult({ error: 'Falha no Whisper: ' + message(err) });
   } finally {
     dictateStopping = false;
     renderDictation();
@@ -1601,6 +1651,8 @@ function wire(): void {
   field('save-config').addEventListener('click', () => void saveSettings());
   field('check-update').addEventListener('click', () => void checkUpdateNow());
   field('apply-update').addEventListener('click', () => void applyUpdate());
+  field('download-whisper-server').addEventListener('click', () => void invoke('open-whisper-download', { item: 'server' }));
+  field('download-whisper-model').addEventListener('click', () => void invoke('open-whisper-download', { item: 'model' }));
   // Atalho visível no topo: abre as Configurações (onde aparece o andamento) e atualiza.
   field('update-top').addEventListener('click', () => {
     setSettingsOpen(true);

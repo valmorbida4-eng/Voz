@@ -3,6 +3,21 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [0.4.2] - 2026-12-09
+
+### Adicionado
+- Ditado pronto na primeira abertura no Windows: o instalador traz o whisper.cpp CPU oficial (b5907), as DLLs do runtime do Visual C++ e o modelo multilíngue `ggml-large-v3-turbo-q5_0`. Funciona sem internet e sem GPU.
+- O Voz localiza o Whisper embutido sozinho; em atualizações, caminhos personalizados que ainda existem são preservados.
+
+### Alterado
+- O Whisper roda na CPU por padrão (GPU continua nas Configurações).
+- Limite de tamanho do instalador na atualização automática passou para 1 GB.
+
+### Corrigido
+- Ditado: antes de gravar, o Voz confere se o `whisper-server` e o modelo `.bin` existem; se faltar algum, diz qual arquivo e abre as Configurações no campo certo.
+- Links para baixar o whisper.cpp (GitHub) e os modelos ggml (Hugging Face) nas Configurações.
+- Mensagens distintas para falha ao capturar o microfone (bloqueado, ausente, ocupado por outro app), falha ao iniciar o gravador e falha no Whisper.
+
 ## [0.4.1] - 2026-12-09
 
 ### Corrigido

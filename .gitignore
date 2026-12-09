@@ -27,3 +27,4 @@ build/*
 *.rpm
 private/
 .cache/
+vendor/

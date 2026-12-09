@@ -126,6 +126,82 @@ export function defaultWhisperServerPath(platform: string): string {
  * arquivo inexistente viram razão curta e humana exibida na tela. `exists`
  * permite testar sem tocar no disco.
  */
+/** Modelo multilíngue que vai dentro do instalador do Windows. */
+export const BUNDLED_WHISPER_MODEL = 'ggml-large-v3-turbo-q5_0.bin';
+
+/** Caminhos do Whisper embutido (CPU) dentro de `resources/whisper`. */
+export function bundledWhisperPaths(resourcesPath: string): { exe: string; server: string; model: string } {
+  const dir = path.join(resourcesPath, 'whisper');
+  return {
+    exe: path.join(dir, 'whisper-cli.exe'),
+    server: path.join(dir, 'whisper-server.exe'),
+    model: path.join(dir, BUNDLED_WHISPER_MODEL),
+  };
+}
+
+/**
+ * Usa o Whisper embutido quando ele existe: na primeira abertura (padrões) e
+ * em atualizações, troca só os caminhos que não existem mais. Caminhos
+ * personalizados ainda válidos são preservados.
+ */
+export function withBundledWhisper<T extends { whisperExe: string; whisperServer: string; whisperModel: string }>(
+  cfg: T,
+  bundled: { exe: string; server: string; model: string } | null,
+  exists: (file: string) => boolean,
+): T {
+  if (!bundled || !exists(bundled.server) || !exists(bundled.model)) return cfg;
+  const pick = (current: string, fallback: string): string => (current && exists(current) ? current : fallback);
+  return {
+    ...cfg,
+    whisperExe: pick(cfg.whisperExe, bundled.exe),
+    whisperServer: pick(cfg.whisperServer, bundled.server),
+    whisperModel: pick(cfg.whisperModel, bundled.model),
+  };
+}
+
+/** Onde baixar cada peça do ditado (mostrado quando falta o arquivo). */
+export const WHISPER_DOWNLOADS = {
+  server: 'https://github.com/ggml-org/whisper.cpp/releases',
+  model: 'https://huggingface.co/ggerganov/whisper.cpp/tree/main',
+} as const;
+
+/** Arquivo que falta para o ditado: o `whisper-server` ou o modelo `.bin`. */
+export interface DictationMissing {
+  item: 'server' | 'model';
+  path: string;
+  message: string;
+}
+
+/**
+ * Confere, antes de abrir o microfone, se o `whisper-server` e o modelo
+ * configurados existem. Devolve o primeiro que falta (servidor antes do modelo).
+ */
+export function dictationMissing(
+  server: string,
+  model: string,
+  exists: (file: string) => boolean,
+): DictationMissing | null {
+  if (!server || !exists(server)) {
+    return {
+      item: 'server',
+      path: server,
+      message: server
+        ? 'whisper-server não encontrado: ' + server
+        : 'Configure o servidor do Whisper (whisper-server) em Configurações.',
+    };
+  }
+  if (!model || !exists(model)) {
+    return {
+      item: 'model',
+      path: model,
+      message: model
+        ? 'Modelo do Whisper não encontrado: ' + model
+        : 'Configure o modelo do Whisper (.bin) em Configurações.',
+    };
+  }
+  return null;
+}
+
 export function whisperUnavailableReason(
   exe: string,
   model: string,

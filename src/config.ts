@@ -150,7 +150,7 @@ export function defaultConfig(
     whisperServer: defaultWhisperServerPath(platform),
     whisperLang: 'pt',
     whisperSrt: true,
-    whisperDevice: 'gpu',
+    whisperDevice: 'cpu',
     dictateShortcut: 'Control+Alt+Space',
     dictatePaste: true,
   };

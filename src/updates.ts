@@ -117,7 +117,7 @@ export function selectRelease(
   if (
     !match ||
     !/^sha256:[a-f0-9]{64}$/.test(match.digest || '') ||
-    !(match.size > 0 && match.size <= 350 * 1024 ** 2) ||
+    !(match.size > 0 && match.size <= 1024 * 1024 ** 2) ||
     !release.assets.some((item) => item.name === name + '.sha256' && item.state === 'uploaded')
   ) {
     return { ...data, status: 'asset_unavailable' };

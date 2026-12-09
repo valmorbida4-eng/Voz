@@ -13,6 +13,8 @@ const channels = new Set([
   'cancel',
   'transcribe',
   'transcribe-cancel',
+  'dictate-check',
+  'open-whisper-download',
   'dictate-transcribe',
   'dictate-state',
   'dictate-result',

@@ -115,3 +115,33 @@ test('whisperUnavailableReason acusa caminho preenchido mas inexistente', () => 
 test('whisperUnavailableReason devolve null quando o executável e o modelo existem', () => {
   assert.strictEqual(whisperUnavailableReason('w', 'm', () => true), null);
 });
+
+test('dictationMissing aponta o whisper-server ou o modelo que falta', () => {
+  const { dictationMissing, WHISPER_DOWNLOADS } = require('../build/whisper.js');
+  const has = (set: string[]) => (f: string) => set.includes(f);
+  assert.equal(dictationMissing('S', 'M', has(['S', 'M'])), null);
+  assert.equal(dictationMissing('S', 'M', has(['M'])).item, 'server');
+  assert.match(dictationMissing('S', 'M', has(['M'])).message, /whisper-server não encontrado: S/);
+  assert.equal(dictationMissing('S', 'M', has(['S'])).item, 'model');
+  assert.match(dictationMissing('S', 'M', has(['S'])).message, /Modelo do Whisper não encontrado: M/);
+  assert.equal(dictationMissing('', 'M', has(['M'])).item, 'server');
+  assert.equal(dictationMissing('S', '', has(['S'])).item, 'model');
+  assert.match(WHISPER_DOWNLOADS.server, /^https:\/\/github\.com\/ggml-org\/whisper\.cpp\/releases$/);
+  assert.match(WHISPER_DOWNLOADS.model, /^https:\/\/huggingface\.co\/ggerganov\/whisper\.cpp/);
+});
+
+test('withBundledWhisper usa o embutido e preserva caminhos válidos', () => {
+  const { withBundledWhisper, bundledWhisperPaths } = require('../build/whisper.js');
+  const b = bundledWhisperPaths('R');
+  assert.ok(b.server.endsWith(require('node:path').join('whisper', 'whisper-server.exe')));
+  assert.match(b.model, /ggml-large-v3-turbo-q5_0\.bin$/);
+  const has = (set: string[]) => (f: string) => set.includes(f);
+  const all = [b.exe, b.server, b.model];
+  const fresh = { whisperExe: '', whisperServer: 'C:/velho/s.exe', whisperModel: 'C:/meu/m.bin' };
+  const got = withBundledWhisper(fresh, b, has([...all, 'C:/meu/m.bin']));
+  assert.equal(got.whisperExe, b.exe);
+  assert.equal(got.whisperServer, b.server, 'caminho que sumiu vira o embutido');
+  assert.equal(got.whisperModel, 'C:/meu/m.bin', 'caminho personalizado válido fica');
+  assert.deepEqual(withBundledWhisper(fresh, null, has(all)), fresh);
+  assert.deepEqual(withBundledWhisper(fresh, b, has([b.exe])), fresh, 'embutido incompleto não é usado');
+});

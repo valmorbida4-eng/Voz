@@ -618,6 +618,7 @@ require("../build/main.js");
       });
       const original = invoke;
       invoke = async function (channel, input) {
+        if (channel === 'dictate-check') return window.__dictateMissing ?? null;
         if (channel === 'dictate-transcribe') {
           const view = new DataView(input.wav.buffer, input.wav.byteOffset, input.wav.byteLength);
           window.__dictateCalls.push({
@@ -632,6 +633,20 @@ require("../build/main.js");
       };
       return true;
     })()`);
+
+    // O canal real da checagem passa pelo preload (sem dublê).
+    assert.equal(await execute("window.voz.invoke('dictate-check', {}).then(() => 'ok', (e) => e.message)"), 'ok');
+    // Falta o whisper-server ou o modelo: não grava, abre as Configurações e diz qual arquivo.
+    for (const [item, file, label] of [['server', 'C:/falta/whisper-server.exe', 'whisper-server'], ['model', 'C:/falta/ggml.bin', 'Modelo do Whisper']]) {
+      await execute(`window.__dictateMissing = ${JSON.stringify({item, path: file, message: (item === 'server' ? 'whisper-server não encontrado: ' : 'Modelo do Whisper não encontrado: ') + file})}; true`);
+      await execute("document.querySelector('#dictate-toggle').click()");
+      await waitFor("document.querySelector('#settings-overlay').open === true && document.querySelector('#whisper-missing').hidden === false");
+      assert.match(await execute("document.querySelector('#whisper-missing').textContent"), new RegExp(label));
+      assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "● Gravar", "não pode começar a gravar");
+      await execute("document.querySelector('#close-settings').click()");
+      await waitFor("document.querySelector('#settings-overlay').open === false");
+    }
+    await execute("window.__dictateMissing = null; true");
 
     assert.equal(await execute("document.querySelector('#dictate-toggle').textContent"), "● Gravar");
     assert.equal(await execute("document.querySelector('#dictate-toggle').getAttribute('aria-pressed')"), "false");
@@ -758,6 +773,7 @@ require("../build/main.js");
       });
       const original = invoke;
       invoke = async function (channel, input) {
+        if (channel === 'dictate-check') return window.__dictateMissing ?? null;
         if (channel === 'dictate-transcribe') {
           return new Promise((resolve) => { window.__ipcResolvers.push(() => resolve({ text: 'com parada pendente', elapsedSec: 2 })); });
         }

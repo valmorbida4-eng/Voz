@@ -36,7 +36,7 @@ import {
   type VramInfo,
 } from './resources';
 import { parseArgs, type ParsedArgs } from './args';
-import { whisperUnavailableReason } from './whisper';
+import { whisperUnavailableReason, dictationMissing, WHISPER_DOWNLOADS, bundledWhisperPaths, withBundledWhisper } from './whisper';
 import { WhisperServer } from './whisper-server';
 import { pasteText, type ExecFileFn } from './paste';
 import {
@@ -188,15 +188,29 @@ function workerScript(): string {
   return path.join(root, 'python', 'voz_worker.py');
 }
 
+/** Whisper embutido no instalador do Windows (null fora do pacote). */
+function bundledWhisper(): { exe: string; server: string; model: string } | null {
+  return app.isPackaged && process.platform === 'win32' ? bundledWhisperPaths(process.resourcesPath) : null;
+}
+
 function currentDefaults(): Config {
-  return defaultConfig(baseDefaults(), app.getPath('documents'), process.platform);
+  const defaults = defaultConfig(baseDefaults(), app.getPath('documents'), process.platform);
+  // Na primeira abertura, o Whisper embutido é o padrão (os caminhos antigos de
+  // desenvolvimento só valem se o usuário os tiver gravado na config).
+  const fresh = { ...defaults, whisperExe: '', whisperServer: '', whisperModel: '' };
+  const bundled = withBundledWhisper(fresh, bundledWhisper(), fs.existsSync);
+  return bundled === fresh ? defaults : bundled;
 }
 
 /** Lê a config do disco validando caminhos e o endereço loopback da API. */
 function readConfig(): Config {
   const base = currentDefaults();
   try {
-    return mergeStoredConfig(base, JSON.parse(fs.readFileSync(configFile(), 'utf8')));
+    return withBundledWhisper(
+      mergeStoredConfig(base, JSON.parse(fs.readFileSync(configFile(), 'utf8'))),
+      bundledWhisper(),
+      fs.existsSync,
+    );
   } catch {
     return base;
   }
@@ -1294,6 +1308,11 @@ function handlers(): Record<string, (input: Input) => unknown> {
     cancel: () => cancel(),
     transcribe: (input) => transcribe(input),
     'transcribe-cancel': () => transcribeCancel(),
+    'dictate-check': () => dictationMissing(config.whisperServer, config.whisperModel, fs.existsSync),
+    'open-whisper-download': (input) => {
+      const url = input.item === 'model' ? WHISPER_DOWNLOADS.model : WHISPER_DOWNLOADS.server;
+      void shell.openExternal(url);
+    },
     'dictate-transcribe': (input) => dictateTranscribe(input),
     'dictate-state': (input) => dictateState(input),
     'dictate-result': (input) => dictateResult(input),

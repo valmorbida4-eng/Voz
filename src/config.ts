@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { type DefaultPaths } from './tts';
 import { defaultPython, isEngineId, type EngineId } from './engines';
+import { defaultWhisperPaths, type WhisperLang } from './whisper';
 
 export type VoiceKind = 'padrao' | 'alternativa' | 'outro';
 
@@ -19,6 +20,14 @@ export interface Config {
   engines: EngineId[];
   /** Verifica atualizações ao abrir e uma vez por dia. */
   updateCheck: boolean;
+  /** Executável `whisper-cli` do whisper.cpp (aba Transcrever). */
+  whisperExe: string;
+  /** Modelo `ggml-*.bin` do Whisper (aba Transcrever). */
+  whisperModel: string;
+  /** Idioma da transcrição: português fixo ou detecção automática. */
+  whisperLang: WhisperLang;
+  /** Gera também o `.srt` além do `.txt`. */
+  whisperSrt: boolean;
 }
 
 /**
@@ -32,6 +41,8 @@ export const PATH_FIELDS = [
   'outDir',
   'voiceOutro',
   'python',
+  'whisperExe',
+  'whisperModel',
 ] as const;
 
 export type PathField = (typeof PATH_FIELDS)[number];
@@ -48,6 +59,13 @@ export function readVoice(raw: unknown): string | undefined {
   const value = trimmed(raw);
   if (!value || !VOICE_ID.test(value)) return undefined;
   return value;
+}
+
+/** Idioma da transcrição aceitável: `pt` ou `auto`; outra coisa é ignorada. */
+export function readWhisperLang(raw: unknown): WhisperLang | undefined {
+  const value = trimmed(raw);
+  if (value === 'pt' || value === 'auto') return value;
+  return undefined;
 }
 
 /** Lista de motores aceitável: só ids conhecidos, sem repetição. */
@@ -87,6 +105,7 @@ export function defaultConfig(
   documentsDir: string,
   platform: string = process.platform,
 ): Config {
+  const whisper = defaultWhisperPaths(platform);
   return {
     exe: defaults.exe,
     model: defaults.model,
@@ -97,6 +116,10 @@ export function defaultConfig(
     voiceOutro: '',
     engines: [],
     updateCheck: true,
+    whisperExe: whisper.exe,
+    whisperModel: whisper.model,
+    whisperLang: 'pt',
+    whisperSrt: true,
   };
 }
 
@@ -129,13 +152,18 @@ export function loadConfig(base: Config, raw: unknown): Config {
 
   if (typeof input.updateCheck === 'boolean') cfg.updateCheck = input.updateCheck;
 
+  const whisperLang = readWhisperLang(input.whisperLang);
+  if (whisperLang) cfg.whisperLang = whisperLang;
+
+  if (typeof input.whisperSrt === 'boolean') cfg.whisperSrt = input.whisperSrt;
+
   return cfg;
 }
 
 /**
  * Aplica apenas os campos comuns vindos do renderizador (`save-config`): voz
- * escolhida, motores e a opção de atualização. Campos de caminho são ignorados
- * de propósito — só o processo principal os define.
+ * escolhida, motores, a opção de atualização e as opções da transcrição. Campos
+ * de caminho são ignorados de propósito — só o processo principal os define.
  */
 export function applyCommon(base: Config, raw: unknown): Config {
   if (!raw || typeof raw !== 'object') return base;
@@ -149,6 +177,11 @@ export function applyCommon(base: Config, raw: unknown): Config {
   if (engines) cfg.engines = engines;
 
   if (typeof input.updateCheck === 'boolean') cfg.updateCheck = input.updateCheck;
+
+  const whisperLang = readWhisperLang(input.whisperLang);
+  if (whisperLang) cfg.whisperLang = whisperLang;
+
+  if (typeof input.whisperSrt === 'boolean') cfg.whisperSrt = input.whisperSrt;
 
   return cfg;
 }

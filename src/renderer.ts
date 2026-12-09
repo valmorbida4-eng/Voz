@@ -66,6 +66,10 @@ interface AppConfig {
   voiceOutro: string;
   engines: string[];
   updateCheck: boolean;
+  whisperExe: string;
+  whisperModel: string;
+  whisperLang: 'pt' | 'auto';
+  whisperSrt: boolean;
 }
 
 interface AppDefaults {
@@ -506,6 +510,8 @@ function fillConfig(): void {
   field<HTMLInputElement>('cfg-tokenizer').value = config.tokenizer;
   field<HTMLInputElement>('cfg-python').value = config.python;
   field<HTMLInputElement>('out-dir').value = config.outDir;
+  field<HTMLInputElement>('cfg-whisper-exe').value = config.whisperExe;
+  field<HTMLInputElement>('cfg-whisper-model').value = config.whisperModel;
   const voice = field<HTMLSelectElement>('voice');
   if (Array.from(voice.options).some((item) => item.value === config.voice)) {
     voice.value = config.voice;
@@ -929,6 +935,8 @@ function wire(): void {
   bindPick('pick-model', 'any', 'model', 'cfg-model');
   bindPick('pick-tokenizer', 'json', 'tokenizer', 'cfg-tokenizer');
   bindPick('pick-python', 'exe', 'python', 'cfg-python');
+  bindPick('pick-whisper-exe', 'exe', 'whisperExe', 'cfg-whisper-exe');
+  bindPick('pick-whisper-model', 'any', 'whisperModel', 'cfg-whisper-model');
 }
 
 window.voz.onProgress((progress) => {

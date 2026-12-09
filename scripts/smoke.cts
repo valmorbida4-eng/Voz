@@ -456,6 +456,25 @@ require("../build/main.js");
     await execute("state.config.whisperExe = window.__whisperExe; updateTranscribeButtons(); true");
     assert.equal(await execute("document.querySelector('#transcribe').disabled"), false);
 
+    // Configurar o Whisper pela tela sincroniza o estado e recalcula os botões:
+    // com áudio na fila e caminhos inicialmente vazios, salvar uma configuração
+    // válida libera o Transcrever (issue 1). O diálogo é substituído.
+    const fakeWhisper = path.join(directory, "whisper-cli.exe");
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [fakeWhisper]});
+    await execute("document.querySelector('#open-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').open === true");
+    await execute("document.querySelector('#pick-whisper-exe').click()");
+    await waitFor(`document.querySelector('#cfg-whisper-exe').value === ${JSON.stringify(fakeWhisper)}`);
+    // Estado inicial com os caminhos vazios deixa o Transcrever desabilitado.
+    await execute("state.config.whisperExe = ''; state.config.whisperModel = ''; updateTranscribeButtons(); true");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), true);
+    await execute("document.querySelector('#save-config').click()");
+    await waitFor("document.querySelector('#notice').textContent === 'Configurações salvas.'");
+    assert.equal(await execute("state.config.whisperExe"), fakeWhisper, "salvar precisa sincronizar state.config");
+    assert.equal(await execute("document.querySelector('#transcribe').disabled"), false, "salvar precisa recalcular os botões");
+    await execute("document.querySelector('#close-settings').click()");
+    await waitFor("document.querySelector('#settings-overlay').open === false");
+
     // Atalho "Transcrever este áudio": transcreve só aquele WAV e não mexe na
     // fila. O `invoke` é espionado só para não executar o whisper-cli de verdade.
     await waitFor("busy === false");
@@ -487,6 +506,18 @@ require("../build/main.js");
     assert.equal(await execute("audioQueue.length"), 2, "o atalho não pode mexer na fila");
     assert.ok(await execute("document.querySelector('#transcripts').textContent.includes('Texto do atalho')"));
 
+    // Resultado de erro longo: a meta quebra em vez de esticar a linha (issue 2).
+    await execute(`(() => {
+      transcripts = [{
+        file: ${JSON.stringify(audioA)},
+        error: 'whisper-cli falhou (código 3): ' + 'não foi possível ler o modelo; verifique o caminho configurado. '.repeat(6),
+        elapsedSec: 12,
+      }];
+      renderTranscripts();
+      return true;
+    })()`);
+    assert.equal(await execute("document.querySelector('#transcripts .result-meta').dataset.error"), "true");
+
     // Sem rolagem horizontal com a janela estreita (600 px).
     window.setMinimumSize(360, 480);
     window.setSize(600, 900);
@@ -498,6 +529,12 @@ require("../build/main.js");
       await execute("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"),
       true,
       "rolagem horizontal na aba Transcrever em 600 px",
+    );
+    // A meta de erro fica dentro do próprio resultado, sem estourar a largura.
+    assert.equal(
+      await execute("(() => { const m = document.querySelector('#transcripts .result-meta'); return m.scrollWidth <= m.clientWidth + 1; })()"),
+      true,
+      "a meta de erro não pode estourar a largura do resultado",
     );
 
     // Temas claro e escuro na aba Transcrever.

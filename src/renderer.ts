@@ -1063,6 +1063,10 @@ async function saveSettings(): Promise<void> {
   };
   try {
     if (state) state.config = await invoke<AppConfig>('save-config', patch);
+    // O `save-config` devolve o config do processo principal, com os caminhos do
+    // Whisper que os diálogos gravaram lá. Recalcula os botões para o Transcrever
+    // refletir o novo estado (ex.: caminhos antes vazios, agora definidos).
+    updateTranscribeButtons();
     setStatus('Configurações salvas.');
   } catch (err) {
     setStatus(message(err), true);

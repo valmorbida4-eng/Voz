@@ -292,7 +292,7 @@ button:disabled { opacity: .45; cursor: default; }
 .result-main { display: flex; align-items: baseline; gap: 10px; }
 .result-name { margin-right: auto; overflow-wrap: anywhere; }
 .result-meta { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.result-meta[data-error="true"] { color: var(--error); }
+.result-meta[data-error="true"] { color: var(--error); white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .result audio { display: block; width: 100%; margin-top: 8px; }
 .result-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .result-actions button { padding: 6px 11px; font-size: 13px; }

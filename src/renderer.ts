@@ -1512,7 +1512,10 @@ function bindPick(buttonId: string, kind: string, target: string, targetId: stri
   field(buttonId).addEventListener('click', async () => {
     try {
       const picked = await invoke<string | null>('choose-file', { kind, target });
-      if (picked) field<HTMLInputElement>(targetId).value = picked;
+      if (picked) {
+        field<HTMLInputElement>(targetId).value = picked;
+        field(targetId).dispatchEvent(new Event('picked'));
+      }
     } catch (err) {
       setStatus(message(err), true);
     }
@@ -1609,6 +1612,8 @@ let cvSpeakers: CvSpeaker[] | null = null;
 let cvLoading = false;
 let cvAudio: HTMLAudioElement | null = null;
 let cvAudioUrl: string | null = null;
+/** Geração do ▶: um clique novo invalida o anterior ainda carregando. */
+let cvPlayToken = 0;
 
 /** Rótulo sugerido: Homem/Mulher/Pessoa · sotaque. */
 function cvLabel(speaker: CvSpeaker): string {
@@ -1665,15 +1670,19 @@ async function cvClipBytes(speakerId: string, clipPath: string): Promise<Uint8Ar
 
 async function cvPlay(speaker: CvSpeaker): Promise<void> {
   cvStopAudio();
+  const token = ++cvPlayToken;
   const first = speaker.clips[0];
   if (!first) return;
   try {
     const bytes = await cvClipBytes(speaker.id, first.path);
+    if (token !== cvPlayToken) return;
+    cvStopAudio();
     cvAudioUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'audio/mpeg' }));
     cvAudio = new Audio(cvAudioUrl);
     cvAudio.addEventListener('ended', cvStopAudio);
     await cvAudio.play();
   } catch (err) {
+    if (token !== cvPlayToken) return;
     cvStopAudio();
     field('cv-status').textContent = message(err);
   }
@@ -1685,13 +1694,17 @@ async function cvAdd(speaker: CvSpeaker, button: HTMLButtonElement): Promise<voi
   field('cv-status').textContent = `Preparando a voz ${cvLabel(speaker)}…`;
   try {
     const decoded: { path: string; seconds: number; pcm: Float32Array; sentence: string }[] = [];
-    for (const clip of speaker.clips) {
+    const rate = g.CLONE_SAMPLE_RATE as number;
+    // Prefere as frases mais longas: tendem a dar trechos mais longos, e
+    // assim bastam poucos dos 8 decodificados para somar ~10 s de referência.
+    const ordered = [...speaker.clips].sort((a, b) => b.sentence.length - a.sentence.length);
+    for (const clip of ordered) {
       if (decoded.length >= CV_MAX_DECODE) break;
       try {
         const bytes = await cvClipBytes(speaker.id, clip.path);
         const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
         const pcm = (await g.decodeToMono24k(buf)) as Float32Array;
-        decoded.push({ path: clip.path, seconds: pcm.length / 24000, pcm, sentence: clip.sentence });
+        decoded.push({ path: clip.path, seconds: pcm.length / rate, pcm, sentence: clip.sentence });
       } catch {
         // Trecho ilegível: pula.
       }
@@ -1700,7 +1713,7 @@ async function cvAdd(speaker: CvSpeaker, button: HTMLButtonElement): Promise<voi
     const chosen = g.pickClips(decoded.map((d) => ({ path: d.path, seconds: d.seconds }))) as string[];
     const parts = chosen.map((p) => decoded.find((d) => d.path === p)!);
     const pcm = g.joinPcm(parts.map((p) => p.pcm)) as Float32Array;
-    const wav = g.encodeWav16(pcm, 24000) as ArrayBuffer;
+    const wav = g.encodeWav16(pcm, rate) as ArrayBuffer;
     const text = parts.map((p) => p.sentence).join(' ');
     const voice = await invoke<Voice>('cv-add-voice', { speakerId: speaker.id, wav, text, label: '' });
     await reloadVoices(voice.id);
@@ -1826,6 +1839,12 @@ async function removeVoice(): Promise<void> {
     const voices = await invoke<Voice[]>('cv-remove-voice', { voiceId });
     field<HTMLSelectElement>('voice').value = '';
     await reloadVoices(undefined, voices);
+    if (state && !voices.some((v) => v.id === state!.config.voice)) {
+      const select = field<HTMLSelectElement>('voice');
+      if (Array.from(select.options).some((o) => o.value === 'padrao')) select.value = 'padrao';
+      updateVoiceOutroVisibility();
+      state.config = await invoke<AppConfig>('save-config', { voice: select.value });
+    }
     setStatus('Voz removida.');
   } catch (err) {
     setStatus(message(err), true);
@@ -1840,7 +1859,10 @@ function wireCvBrowser(): void {
     if (!cvSpeakers) void cvLoad();
   });
   field('cv-close').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', cvStopAudio);
+  dialog.addEventListener('close', () => {
+    cvPlayToken++;
+    cvStopAudio();
+  });
   for (const id of ['cv-gender', 'cv-accent', 'cv-age']) field(id).addEventListener('change', cvRenderList);
   field('cv-error-settings').addEventListener('click', () => {
     dialog.close();
@@ -1853,8 +1875,13 @@ function wireCvBrowser(): void {
     void saveRename();
   });
   field('voice-rename-cancel').addEventListener('click', () => field<HTMLDialogElement>('voice-rename-dialog').close());
+  // O bindPick grava o caminho no campo; só descarta o índice se ele mudou.
+  let cvArchiveSeen = '';
   field('pick-cv-archive').addEventListener('click', () => {
-    cvSpeakers = null;
+    cvArchiveSeen = value('cfg-cv-archive');
+  });
+  field('cfg-cv-archive').addEventListener('picked', () => {
+    if (value('cfg-cv-archive') !== cvArchiveSeen) cvSpeakers = null;
   });
   field('voice-remove').addEventListener('click', () => void removeVoice());
   field('voice').addEventListener('change', updateVoiceTools);

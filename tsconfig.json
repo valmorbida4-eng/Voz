@@ -15,5 +15,5 @@
     "declaration": false
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/renderer.ts"]
+  "exclude": ["src/renderer.ts", "src/cvaudio.ts"]
 }

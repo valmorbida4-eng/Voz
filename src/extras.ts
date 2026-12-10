@@ -45,7 +45,7 @@ export const MAX_CLIP_BYTES = 10 * 1024 * 1024;
 
 /** Caminho do trecho dentro de `clipsDir`; null se for absoluto, sair da pasta ou não for .mp3. */
 export function safeClipPath(clipsDir: string, rel: string): string | null {
-  if (typeof rel !== 'string' || !rel || !/\.mp3$/i.test(rel)) return null;
+  if (typeof rel !== 'string' || !rel || !/\.mp3$/i.test(rel) || rel.includes(String.fromCharCode(92))) return null;
   if (path.isAbsolute(rel) || path.win32.isAbsolute(rel) || path.posix.isAbsolute(rel)) return null;
   const full = path.resolve(clipsDir, rel);
   const back = path.relative(path.resolve(clipsDir), full);

@@ -35,7 +35,16 @@ import {
   type Voice,
 } from './engines';
 import { ensureExtracted, parseTrainTsv, type CvSpeaker } from './commonvoice';
-import { extraFiles, freeExtraStem, isWav, uniqueLabel } from './extras';
+import {
+  MAX_CLIP_BYTES,
+  cleanLabel,
+  cleanText,
+  extraFiles,
+  freeExtraStem,
+  isWav,
+  safeClipPath,
+  uniqueLabel,
+} from './extras';
 import {
   checkResources,
   checkWhisper,
@@ -350,22 +359,31 @@ interface CvIndex {
   folder: string;
   speakers: CvSpeaker[];
 }
-let cvIndex: CvIndex | null = null;
+let cvIndex: { archive: string; promise: Promise<CvIndex> } | null = null;
 
 type CvIndexResult = { ok: true; speakers: CvSpeaker[] } | { ok: false; error: string };
 
-async function loadCvIndex(): Promise<CvIndex> {
+function loadCvIndex(): Promise<CvIndex> {
   const archive = config.commonVoiceArchive;
   if (!archive || !fs.existsSync(archive)) {
-    throw new Error(
-      `Arquivo do Common Voice não encontrado: ${archive || '(vazio)'}. Indique-o nas Configurações.`,
+    return Promise.reject(
+      new Error(
+        `Arquivo do Common Voice não encontrado: ${archive || '(vazio)'}. Indique-o nas Configurações.`,
+      ),
     );
   }
-  if (cvIndex && cvIndex.archive === archive) return cvIndex;
-  const folder = await ensureExtracted(archive, path.join(app.getPath('userData'), 'commonvoice'));
-  const speakers = parseTrainTsv(fs.readFileSync(path.join(folder, 'train.tsv'), 'utf8'));
-  cvIndex = { archive, folder, speakers };
-  return cvIndex;
+  if (cvIndex && cvIndex.archive === archive) return cvIndex.promise;
+  const promise = (async (): Promise<CvIndex> => {
+    const folder = await ensureExtracted(archive, path.join(app.getPath('userData'), 'commonvoice'));
+    const speakers = parseTrainTsv(fs.readFileSync(path.join(folder, 'train.tsv'), 'utf8'));
+    return { archive, folder, speakers };
+  })();
+  const entry = { archive, promise };
+  cvIndex = entry;
+  promise.catch(() => {
+    if (cvIndex === entry) cvIndex = null;
+  });
+  return promise;
 }
 
 async function cvIndexHandler(): Promise<CvIndexResult> {
@@ -389,7 +407,10 @@ async function cvClip(input: Input): Promise<Buffer> {
   const speaker = index.speakers.find((s) => s.id === input.speakerId);
   const clip = speaker?.clips.find((c) => c.path === input.path);
   if (!clip) throw new Error('Trecho não encontrado no índice.');
-  return fs.readFileSync(path.join(index.folder, 'clips', clip.path));
+  const file = safeClipPath(path.join(index.folder, 'clips'), clip.path);
+  if (!file) throw new Error('Caminho de trecho inválido.');
+  if (fs.statSync(file).size > MAX_CLIP_BYTES) throw new Error('Trecho grande demais.');
+  return fs.readFileSync(file);
 }
 
 function writeLabel(jsonFile: string, label: string, extra: Record<string, unknown> = {}): void {
@@ -403,13 +424,15 @@ function writeLabel(jsonFile: string, label: string, extra: Record<string, unkno
   fs.writeFileSync(jsonFile, JSON.stringify({ ...data, ...extra, label }, null, 2), 'utf8');
 }
 
-function cvAddVoice(input: Input): Voice {
+async function cvAddVoice(input: Input): Promise<Voice> {
   const speakerId = typeof input.speakerId === 'string' ? input.speakerId : '';
-  if (!/^[0-9a-f]{12}$/.test(speakerId)) throw new Error('Locutor inválido.');
+  if (!/^[a-z0-9]{1,12}$/.test(speakerId)) throw new Error('Locutor inválido.');
   const wav = toBuffer(input.wav);
   if (!wav || !isWav(wav)) throw new Error('Áudio inválido: é preciso um WAV de até 20 MB.');
-  const text = typeof input.text === 'string' ? input.text : '';
-  const speaker = cvIndex?.speakers.find((s) => s.id === speakerId);
+  const text = cleanText(input.text);
+  const index = await loadCvIndex();
+  const speaker = index.speakers.find((s) => s.id === speakerId);
+  if (!speaker) throw new Error('Locutor não encontrado no índice do Common Voice.');
 
   const dir = voicesDir();
   if (!dir) throw new Error('Pasta de vozes não encontrada.');
@@ -420,19 +443,24 @@ function cvAddVoice(input: Input): Voice {
   if (!files) throw new Error('Nome de voz inválido.');
 
   const taken = voiceList().map((v) => v.label);
-  const wanted = typeof input.label === 'string' ? input.label.trim() : '';
+  const wanted = cleanLabel(input.label);
   const label = wanted
     ? uniqueLabel(wanted, taken)
-    : voiceLabel({ gender: speaker?.gender, accent: speaker?.accent }, taken);
+    : voiceLabel({ gender: speaker.gender, accent: speaker.accent }, taken);
 
-  fs.writeFileSync(files.wav, wav);
-  fs.writeFileSync(files.txt, text, 'utf8');
-  writeLabel(files.json, label, {
-    client_id: speakerId,
-    gender: speaker?.gender ?? '',
-    accent: speaker?.accent ?? '',
-    age: speaker?.age ?? '',
-  });
+  try {
+    fs.writeFileSync(files.wav, wav, { flag: 'wx' });
+    fs.writeFileSync(files.txt, text, 'utf8');
+    writeLabel(files.json, label, {
+      client_id: speakerId,
+      gender: speaker.gender,
+      accent: speaker.accent,
+      age: speaker.age,
+    });
+  } catch (err) {
+    for (const file of [files.wav, files.txt, files.json]) fs.rmSync(file, { force: true });
+    throw err;
+  }
   const voice = voiceList().find((v) => v.id === 'extra:' + stem);
   if (!voice) throw new Error('Não foi possível salvar a voz.');
   return voice;
@@ -446,9 +474,13 @@ function cvFiles(input: Input): { wav: string; txt: string; json: string } {
 
 function cvRenameVoice(input: Input): Voice[] {
   const files = cvFiles(input);
-  const label = typeof input.label === 'string' ? input.label.trim() : '';
-  if (!label) throw new Error('Informe um nome para a voz.');
-  writeLabel(files.json, label);
+  if (!fs.existsSync(files.wav)) throw new Error('Voz não encontrada.');
+  const wanted = cleanLabel(input.label);
+  if (!wanted) throw new Error('Informe um nome para a voz.');
+  const others = voiceList()
+    .filter((v) => v.wav !== files.wav)
+    .map((v) => v.label);
+  writeLabel(files.json, uniqueLabel(wanted, others));
   return voiceList();
 }
 

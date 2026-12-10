@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 
-const { extraFiles, freeExtraStem, uniqueLabel, isWav } = require('../build/extras');
+const { extraFiles, freeExtraStem, uniqueLabel, isWav, safeClipPath, cleanLabel, cleanText } = require('../build/extras');
 
 test('extraFiles rejeita ids fora do padrão', () => {
   assert.strictEqual(extraFiles('/v', 'padrao'), null);
@@ -36,4 +36,25 @@ test('isWav confere RIFF e o limite de 20 MB', () => {
   assert.strictEqual(isWav(Buffer.from('RIFFxxxxWAVE')), true);
   assert.strictEqual(isWav(Buffer.from('nope')), false);
   assert.strictEqual(isWav(Buffer.alloc(20 * 1024 * 1024 + 1, 'RIFF')), false);
+});
+
+test('isWav exige WAVE nos bytes 8-12', () => {
+  assert.strictEqual(isWav(Buffer.from('RIFFxxxxAVI ')), false);
+});
+
+test('safeClipPath aceita só mp3 dentro de clips', () => {
+  const dir = path.resolve('/cv/clips');
+  assert.strictEqual(safeClipPath(dir, 'a.mp3'), path.join(dir, 'a.mp3'));
+  assert.strictEqual(safeClipPath(dir, ['..', '..', 'x.mp3'].join(String.fromCharCode(92))), null);
+  assert.strictEqual(safeClipPath(dir, '../x.mp3'), null);
+  assert.strictEqual(safeClipPath(dir, path.resolve('/etc/x.mp3')), null);
+  assert.strictEqual(safeClipPath(dir, 'C:' + String.fromCharCode(92) + 'x.mp3'), null);
+  assert.strictEqual(safeClipPath(dir, 'a.wav'), null);
+});
+
+test('cleanLabel e cleanText limitam e limpam', () => {
+  assert.strictEqual(cleanLabel("  Ana" + String.fromCharCode(0, 10) + " "), "Ana");
+  assert.strictEqual(cleanLabel('x'.repeat(100)).length, 60);
+  assert.strictEqual(cleanLabel(5), '');
+  assert.strictEqual(cleanText('y'.repeat(3000)).length, 2000);
 });

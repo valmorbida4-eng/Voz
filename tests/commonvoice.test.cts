@@ -18,7 +18,7 @@ test('parseTrainTsv agrupa por locutor e ordena por nº de trechos', () => {
     out.map((s) => [s.id, s.clips.length]),
     [
       ['a1b2c3d4e5f6', 3],
-      ['bbbbbbbbbbbb', 1],
+      ['bbbbbbbbbbbb', 2],
       ['cc0011ccdd22', 1],
     ],
   );
@@ -37,12 +37,14 @@ test('parseTrainTsv lê gênero, idade e sotaque (ignora termos genéricos)', ()
   assert.strictEqual(b.accent, '');
 });
 
-test('parseTrainTsv trata aspas como texto e ignora linhas incompletas', () => {
+test('parseTrainTsv trata aspas como texto; linhas curtas valem, sem client_id não', () => {
   const out = parseTrainTsv(fixture);
   const b = out.find((s) => s.id === 'bbbbbbbbbbbb');
-  assert.deepStrictEqual(b.clips, [{ path: 'common_voice_pt_2.mp3', sentence: 'Ele disse "oi' }]);
+  assert.deepStrictEqual(b.clips, [
+    { path: 'common_voice_pt_2.mp3', sentence: 'Ele disse "oi' },
+    { path: 'common_voice_pt_4.mp3', sentence: 'Boa noite' },
+  ]);
   const paths = out.flatMap((s) => s.clips.map((c) => c.path));
-  assert.ok(!paths.includes('common_voice_pt_4.mp3'));
   assert.ok(!paths.includes('common_voice_pt_5.mp3'));
 });
 
@@ -123,6 +125,110 @@ test('ensureExtracted usa o primeiro subdiretório com train.tsv', async () => {
     const cache = path.join(dir, 'cache');
     const r = await ensureExtracted(archive, cache, fakeRun([], 'outro'));
     assert.strictEqual(r, path.join(cache, 'outro'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseTrainTsv usa o primeiro valor não vazio de gênero/idade/sotaque do locutor', () => {
+  const T = String.fromCharCode(9);
+  const id = 'd'.repeat(128);
+  const rows = [
+    ['client_id', 'path', 'sentence', 'age', 'gender', 'accents'].join(T),
+    [id, 'a.mp3', 'x', '', '', ''].join(T),
+    [id, 'b.mp3', 'y', 'fifties', 'male_masculine', 'Brasileiro|Mineiro'].join(T),
+    [id, 'c.mp3', 'z', 'teens', 'female_feminine', 'Gaucho'].join(T),
+  ];
+  const [s] = parseTrainTsv(rows.join(String.fromCharCode(10)));
+  assert.strictEqual(s.age, 'fifties');
+  assert.strictEqual(s.gender, 'male_masculine');
+  assert.strictEqual(s.accent, 'mineiro');
+  assert.strictEqual(s.clips.length, 3);
+});
+
+test('ensureExtracted recusa cacheDir inseguro sem apagar nada', async () => {
+  const dir = tmp();
+  try {
+    const archive = path.join(dir, 'a.tar.gz');
+    fs.writeFileSync(archive, 'dados');
+    const calls: { cmd: string; args: string[] }[] = [];
+    const run = fakeRun(calls);
+    const root = path.parse(dir).root;
+    const cheia = path.join(dir, 'cheia');
+    fs.mkdirSync(cheia);
+    fs.writeFileSync(path.join(cheia, 'importante.txt'), 'não apague');
+    for (const bad of ['', '.', 'relativo', root, dir, path.dirname(dir), cheia]) {
+      await assert.rejects(ensureExtracted(archive, bad, run), /insegura/, JSON.stringify(bad));
+    }
+    assert.strictEqual(calls.length, 0);
+    assert.ok(fs.existsSync(archive));
+    assert.ok(fs.existsSync(path.join(cheia, 'importante.txt')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureExtracted aceita pasta vazia e reextrai pasta com marca (extração interrompida)', async () => {
+  const dir = tmp();
+  try {
+    const archive = path.join(dir, 'a.tar.gz');
+    fs.writeFileSync(archive, 'dados');
+    const vazia = path.join(dir, 'vazia');
+    fs.mkdirSync(vazia);
+    const calls: { cmd: string; args: string[] }[] = [];
+    await ensureExtracted(archive, vazia, fakeRun(calls));
+    assert.strictEqual(calls.length, 1);
+
+    const quebrada = path.join(dir, 'quebrada');
+    await assert.rejects(
+      ensureExtracted(archive, quebrada, async () => {
+        throw new Error('interrompido');
+      }),
+      /interrompido/,
+    );
+    await ensureExtracted(archive, quebrada, fakeRun(calls));
+    assert.strictEqual(calls.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureExtracted reextrai quando a marca bate mas clips/ sumiu', async () => {
+  const dir = tmp();
+  try {
+    const archive = path.join(dir, 'a.tar.gz');
+    fs.writeFileSync(archive, 'dados');
+    const cache = path.join(dir, 'cache');
+    const calls: { cmd: string; args: string[] }[] = [];
+    await ensureExtracted(archive, cache, fakeRun(calls));
+    fs.rmSync(path.join(cache, 'pt-BR', 'clips'), { recursive: true });
+    await ensureExtracted(archive, cache, fakeRun(calls));
+    assert.strictEqual(calls.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureExtracted: chamadas simultâneas compartilham a mesma extração', async () => {
+  const dir = tmp();
+  try {
+    const archive = path.join(dir, 'a.tar.gz');
+    fs.writeFileSync(archive, 'dados');
+    const cache = path.join(dir, 'cache');
+    const calls: { cmd: string; args: string[] }[] = [];
+    const inner = fakeRun(calls);
+    const slow = async (cmd, args) => {
+      await new Promise((r) => setTimeout(r, 30));
+      await inner(cmd, args);
+    };
+    const [a, b] = await Promise.all([
+      ensureExtracted(archive, cache, slow),
+      ensureExtracted(archive, cache, slow),
+    ]);
+    assert.strictEqual(a, b);
+    assert.strictEqual(calls.length, 1);
+    await ensureExtracted(archive, cache, slow);
+    assert.strictEqual(calls.length, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -53,23 +53,21 @@ export function parseTrainTsv(text: string): CvSpeaker[] {
   const byId = new Map<string, CvSpeaker>();
   for (let n = 1; n < lines.length; n++) {
     const cells = lines[n].split('\t');
-    if (cells.length < header.length) continue;
-    const clientId = cells[iId].trim();
-    const clipPath = cells[iPath].trim();
+    const cell = (i: number): string => (i >= 0 ? (cells[i] ?? '') : '');
+    const clientId = cell(iId).trim();
+    const clipPath = cell(iPath).trim();
     if (!clientId || !clipPath) continue;
     const id = clientId.slice(0, 12);
     let speaker = byId.get(id);
     if (!speaker) {
-      speaker = {
-        id,
-        gender: iGender >= 0 ? cells[iGender].trim() : '',
-        accent: iAccents >= 0 ? pickAccent(cells[iAccents]) : '',
-        age: iAge >= 0 ? cells[iAge].trim() : '',
-        clips: [],
-      };
+      speaker = { id, gender: '', accent: '', age: '', clips: [] };
       byId.set(id, speaker);
     }
-    speaker.clips.push({ path: clipPath, sentence: iSentence >= 0 ? cells[iSentence] : '' });
+    // Primeiro valor não vazio entre as linhas do locutor.
+    speaker.gender ||= cell(iGender).trim();
+    speaker.age ||= cell(iAge).trim();
+    speaker.accent ||= pickAccent(cell(iAccents));
+    speaker.clips.push({ path: clipPath, sentence: cell(iSentence) });
   }
   return [...byId.values()].sort((a, b) => b.clips.length - a.clips.length);
 }
@@ -109,11 +107,45 @@ function readMark(file: string): { archive?: string; size?: number; mtimeMs?: nu
  * Garante o conjunto extraído em `cacheDir` e devolve a pasta que contém
  * `train.tsv` e `clips/`. Só reextrai se o arquivo mudou (tamanho/mtime).
  */
-export async function ensureExtracted(
+export function ensureExtracted(
   archive: string,
   cacheDir: string,
   run: Runner = defaultRunner,
 ): Promise<string> {
+  // Chamadas simultâneas para o mesmo destino compartilham a mesma promessa.
+  const key = path.resolve(cacheDir);
+  const running = inFlight.get(key);
+  if (running) return running;
+  const promise = doEnsureExtracted(archive, cacheDir, run).finally(() => {
+    inFlight.delete(key);
+  });
+  inFlight.set(key, promise);
+  return promise;
+}
+
+const inFlight = new Map<string, Promise<string>>();
+
+/** Recusa (sem apagar nada) pastas de cache que não sejam seguras para limpar. */
+function assertSafeCacheDir(archive: string, cacheDir: string): void {
+  const bad = (motivo: string): Error =>
+    new Error(`Pasta de cache do Common Voice insegura (${motivo}): "${cacheDir}"`);
+  if (!cacheDir || !path.isAbsolute(cacheDir)) throw bad('precisa ser um caminho absoluto');
+  const resolved = path.resolve(cacheDir);
+  if (resolved === path.parse(resolved).root) throw bad('é a raiz do volume');
+  const rel = path.relative(resolved, path.dirname(path.resolve(archive)));
+  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+    throw bad('contém a pasta do arquivo do Common Voice');
+  }
+  if (fs.existsSync(resolved)) {
+    const entries = fs.readdirSync(resolved);
+    if (entries.length > 0 && !entries.includes('.origem.json')) {
+      throw bad('a pasta não está vazia e não foi criada pelo Voz');
+    }
+  }
+}
+
+async function doEnsureExtracted(archive: string, cacheDir: string, run: Runner): Promise<string> {
+  assertSafeCacheDir(archive, cacheDir);
   let stat: fs.Stats;
   try {
     stat = fs.statSync(archive);
@@ -124,11 +156,13 @@ export async function ensureExtracted(
   const mark = readMark(markFile);
   if (mark && mark.archive === archive && mark.size === stat.size && mark.mtimeMs === stat.mtimeMs) {
     const dir = fs.existsSync(cacheDir) ? findDataDir(cacheDir) : undefined;
-    if (dir) return dir;
+    if (dir && fs.existsSync(path.join(dir, 'clips'))) return dir;
   }
 
   fs.rmSync(cacheDir, { recursive: true, force: true });
   fs.mkdirSync(cacheDir, { recursive: true });
+  // Marca provisória: extração interrompida continua sendo uma pasta do Voz.
+  fs.writeFileSync(markFile, '{}');
   await run(tarCommand(), ['-xzf', archive, '-C', cacheDir]);
   const dir = findDataDir(cacheDir);
   if (!dir) {

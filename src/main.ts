@@ -786,6 +786,7 @@ async function chooseFile(input: Input): Promise<string | null> {
     wav: [{ name: 'Áudio WAV', extensions: ['wav'] }],
     json: [{ name: 'Arquivos JSON', extensions: ['json'] }],
     txt: [{ name: 'Textos', extensions: ['txt'] }],
+    tgz: [{ name: 'Arquivo .tar.gz', extensions: ['gz', 'tgz'] }],
     exe: process.platform === 'win32' ? [{ name: 'Executável Windows', extensions: ['exe'] }] : [],
     any: [],
   };

@@ -74,6 +74,7 @@ interface AppConfig {
   whisperDevice: 'gpu' | 'cpu';
   dictateShortcut: string;
   dictatePaste: boolean;
+  commonVoiceArchive: string;
 }
 
 interface AppDefaults {
@@ -425,6 +426,7 @@ function setBusy(next: boolean): void {
 function updateVoiceOutroVisibility(): void {
   const kind = field<HTMLSelectElement>('voice').value;
   field('voice-outro-label').hidden = kind !== 'outro';
+  updateVoiceTools();
 }
 
 /** Destaca brevemente (~2 s) as caixas dos motores marcados. */
@@ -575,6 +577,7 @@ function fillConfig(): void {
   field<HTMLInputElement>('cfg-whisper-exe').value = config.whisperExe;
   field<HTMLInputElement>('cfg-whisper-model').value = config.whisperModel;
   field<HTMLInputElement>('cfg-whisper-server').value = config.whisperServer;
+  field<HTMLInputElement>('cfg-cv-archive').value = config.commonVoiceArchive ?? '';
   const voice = field<HTMLSelectElement>('voice');
   if (Array.from(voice.options).some((item) => item.value === config.voice)) {
     voice.value = config.voice;
@@ -1587,6 +1590,276 @@ async function applyUpdate(): Promise<void> {
   }
 }
 
+/* ---------- Mais vozes (Common Voice) ---------- */
+
+interface CvSpeaker {
+  id: string;
+  gender: string;
+  accent: string;
+  age: string;
+  clips: { path: string; sentence: string }[];
+}
+
+/** Máximo de linhas mostradas na lista do navegador de vozes. */
+const CV_MAX_ROWS = 200;
+/** Máximo de trechos decodificados por pessoa ao adicionar uma voz. */
+const CV_MAX_DECODE = 8;
+
+let cvSpeakers: CvSpeaker[] | null = null;
+let cvLoading = false;
+let cvAudio: HTMLAudioElement | null = null;
+let cvAudioUrl: string | null = null;
+
+/** Rótulo sugerido: Homem/Mulher/Pessoa · sotaque. */
+function cvLabel(speaker: CvSpeaker): string {
+  const gender = speaker.gender.startsWith('male')
+    ? 'Homem'
+    : speaker.gender.startsWith('female')
+      ? 'Mulher'
+      : 'Pessoa';
+  return `${gender} · ${speaker.accent || 'sem sotaque'}`;
+}
+
+function isExtraVoice(id: string): boolean {
+  return id.startsWith('extra:ref-cv-');
+}
+
+function updateVoiceTools(): void {
+  const extra = isExtraVoice(field<HTMLSelectElement>('voice').value);
+  field('voice-rename').hidden = !extra;
+  field('voice-remove').hidden = !extra;
+}
+
+function cvSetError(text: string | null): void {
+  field('cv-error').hidden = text === null;
+  field('cv-error-text').textContent = text ?? '';
+}
+
+function cvFillSelect(id: string, values: string[]): void {
+  const select = field<HTMLSelectElement>(id);
+  const previous = select.value;
+  select.textContent = '';
+  const all = document.createElement('option');
+  all.value = '';
+  all.textContent = 'Todos';
+  select.append(all);
+  for (const v of [...new Set(values.filter(Boolean))].sort()) {
+    const item = document.createElement('option');
+    item.value = v;
+    item.textContent = v;
+    select.append(item);
+  }
+  select.value = Array.from(select.options).some((o) => o.value === previous) ? previous : '';
+}
+
+function cvStopAudio(): void {
+  cvAudio?.pause();
+  cvAudio = null;
+  if (cvAudioUrl) URL.revokeObjectURL(cvAudioUrl);
+  cvAudioUrl = null;
+}
+
+async function cvClipBytes(speakerId: string, clipPath: string): Promise<Uint8Array> {
+  return invoke<Uint8Array>('cv-clip', { speakerId, path: clipPath });
+}
+
+async function cvPlay(speaker: CvSpeaker): Promise<void> {
+  cvStopAudio();
+  const first = speaker.clips[0];
+  if (!first) return;
+  try {
+    const bytes = await cvClipBytes(speaker.id, first.path);
+    cvAudioUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'audio/mpeg' }));
+    cvAudio = new Audio(cvAudioUrl);
+    cvAudio.addEventListener('ended', cvStopAudio);
+    await cvAudio.play();
+  } catch (err) {
+    cvStopAudio();
+    field('cv-status').textContent = message(err);
+  }
+}
+
+async function cvAdd(speaker: CvSpeaker, button: HTMLButtonElement): Promise<void> {
+  const g = globalThis as any;
+  button.disabled = true;
+  field('cv-status').textContent = `Preparando a voz ${cvLabel(speaker)}…`;
+  try {
+    const decoded: { path: string; seconds: number; pcm: Float32Array; sentence: string }[] = [];
+    for (const clip of speaker.clips) {
+      if (decoded.length >= CV_MAX_DECODE) break;
+      try {
+        const bytes = await cvClipBytes(speaker.id, clip.path);
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        const pcm = (await g.decodeToMono24k(buf)) as Float32Array;
+        decoded.push({ path: clip.path, seconds: pcm.length / 24000, pcm, sentence: clip.sentence });
+      } catch {
+        // Trecho ilegível: pula.
+      }
+    }
+    if (decoded.length === 0) throw new Error('Não foi possível decodificar os trechos desta pessoa.');
+    const chosen = g.pickClips(decoded.map((d) => ({ path: d.path, seconds: d.seconds }))) as string[];
+    const parts = chosen.map((p) => decoded.find((d) => d.path === p)!);
+    const pcm = g.joinPcm(parts.map((p) => p.pcm)) as Float32Array;
+    const wav = g.encodeWav16(pcm, 24000) as ArrayBuffer;
+    const text = parts.map((p) => p.sentence).join(' ');
+    const voice = await invoke<Voice>('cv-add-voice', { speakerId: speaker.id, wav, text, label: '' });
+    await reloadVoices(voice.id);
+    field('cv-status').textContent = `Voz adicionada: ${voice.label}.`;
+    setStatus(`Voz adicionada: ${voice.label}.`);
+  } catch (err) {
+    field('cv-status').textContent = message(err);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function cvRenderList(): void {
+  const list = field('cv-list');
+  list.textContent = '';
+  if (!cvSpeakers) return;
+  const gender = field<HTMLSelectElement>('cv-gender').value;
+  const accent = field<HTMLSelectElement>('cv-accent').value;
+  const age = field<HTMLSelectElement>('cv-age').value;
+  const matches = cvSpeakers.filter(
+    (s) => (!gender || s.gender === gender) && (!accent || s.accent === accent) && (!age || s.age === age),
+  );
+  for (const speaker of matches.slice(0, CV_MAX_ROWS)) {
+    const item = document.createElement('li');
+    item.className = 'result cv-row';
+    const name = document.createElement('span');
+    name.className = 'result-name';
+    name.textContent = cvLabel(speaker);
+    const meta = document.createElement('span');
+    meta.className = 'result-meta';
+    meta.textContent = `${speaker.clips.length} ${speaker.clips.length === 1 ? 'trecho' : 'trechos'}`;
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.textContent = '▶';
+    play.setAttribute('aria-label', `Ouvir ${cvLabel(speaker)}`);
+    play.addEventListener('click', () => void cvPlay(speaker));
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.textContent = 'Adicionar';
+    add.setAttribute('aria-label', `Adicionar ${cvLabel(speaker)}`);
+    add.addEventListener('click', () => void cvAdd(speaker, add));
+    item.append(name, meta, play, add);
+    list.append(item);
+  }
+  const status = field('cv-status');
+  if (matches.length === 0) status.textContent = 'Nenhuma pessoa com esses filtros.';
+  else if (matches.length > CV_MAX_ROWS) {
+    status.textContent = `Mostrando ${CV_MAX_ROWS} de ${matches.length} pessoas. Refine os filtros.`;
+  } else status.textContent = `${matches.length} ${matches.length === 1 ? 'pessoa' : 'pessoas'}.`;
+}
+
+async function cvLoad(): Promise<void> {
+  if (cvLoading) return;
+  cvLoading = true;
+  cvSetError(null);
+  field('cv-status').textContent = 'Preparando o arquivo… (só na primeira vez)';
+  try {
+    const result = await invoke<{ ok: true; speakers: CvSpeaker[] } | { ok: false; error: string }>('cv-index');
+    if (!result.ok) {
+      cvSpeakers = null;
+      field('cv-list').textContent = '';
+      field('cv-status').textContent = '';
+      cvSetError(result.error);
+      return;
+    }
+    cvSpeakers = result.speakers;
+    cvFillSelect('cv-gender', cvSpeakers.map((s) => s.gender));
+    cvFillSelect('cv-accent', cvSpeakers.map((s) => s.accent));
+    cvFillSelect('cv-age', cvSpeakers.map((s) => s.age));
+    cvRenderList();
+  } catch (err) {
+    field('cv-status').textContent = '';
+    cvSetError(message(err));
+  } finally {
+    cvLoading = false;
+  }
+}
+
+/** Relê a lista de vozes do principal e seleciona `selectId`, se dado. */
+async function reloadVoices(selectId?: string, voices?: Voice[]): Promise<void> {
+  if (!state) return;
+  state.voices = voices ?? (await invoke<AppState>('state')).voices;
+  const select = field<HTMLSelectElement>('voice');
+  if (selectId) select.value = '';
+  renderVoices();
+  if (selectId && Array.from(select.options).some((o) => o.value === selectId)) select.value = selectId;
+  updateVoiceOutroVisibility();
+}
+
+function renameVoice(): void {
+  const voiceId = field<HTMLSelectElement>('voice').value;
+  const current = state?.voices.find((v) => v.id === voiceId);
+  if (!current) return;
+  const dialog = field<HTMLDialogElement>('voice-rename-dialog');
+  const input = field<HTMLInputElement>('voice-rename-input');
+  input.value = current.label;
+  dialog.dataset.voiceId = voiceId;
+  dialog.showModal();
+  input.select();
+}
+
+async function saveRename(): Promise<void> {
+  const dialog = field<HTMLDialogElement>('voice-rename-dialog');
+  const voiceId = dialog.dataset.voiceId ?? '';
+  const label = value('voice-rename-input').trim();
+  if (!label) return;
+  try {
+    const voices = await invoke<Voice[]>('cv-rename-voice', { voiceId, label });
+    dialog.close();
+    await reloadVoices(voiceId, voices);
+    setStatus('Voz renomeada.');
+  } catch (err) {
+    setStatus(message(err), true);
+  }
+}
+
+async function removeVoice(): Promise<void> {
+  const voiceId = field<HTMLSelectElement>('voice').value;
+  const current = state?.voices.find((v) => v.id === voiceId);
+  if (!current) return;
+  if (!confirm(`Remover a voz "${current.label}"?`)) return;
+  try {
+    const voices = await invoke<Voice[]>('cv-remove-voice', { voiceId });
+    field<HTMLSelectElement>('voice').value = '';
+    await reloadVoices(undefined, voices);
+    setStatus('Voz removida.');
+  } catch (err) {
+    setStatus(message(err), true);
+  }
+}
+
+function wireCvBrowser(): void {
+  const dialog = field<HTMLDialogElement>('cv-browser');
+  field('cv-open').addEventListener('click', () => {
+    if (!dialog.open) dialog.showModal();
+    field('cv-close').focus();
+    if (!cvSpeakers) void cvLoad();
+  });
+  field('cv-close').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', cvStopAudio);
+  for (const id of ['cv-gender', 'cv-accent', 'cv-age']) field(id).addEventListener('change', cvRenderList);
+  field('cv-error-settings').addEventListener('click', () => {
+    dialog.close();
+    setSettingsOpen(true);
+    field('pick-cv-archive').focus();
+  });
+  field('voice-rename').addEventListener('click', renameVoice);
+  field('voice-rename-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void saveRename();
+  });
+  field('voice-rename-cancel').addEventListener('click', () => field<HTMLDialogElement>('voice-rename-dialog').close());
+  field('pick-cv-archive').addEventListener('click', () => {
+    cvSpeakers = null;
+  });
+  field('voice-remove').addEventListener('click', () => void removeVoice());
+  field('voice').addEventListener('change', updateVoiceTools);
+}
+
 function setSettingsOpen(open: boolean): void {
   const dialog = field<HTMLDialogElement>('settings-overlay');
   if (open) {
@@ -1689,6 +1962,8 @@ function wire(): void {
   bindPick('pick-whisper-exe', 'exe', 'whisperExe', 'cfg-whisper-exe');
   bindPick('pick-whisper-model', 'any', 'whisperModel', 'cfg-whisper-model');
   bindPick('pick-whisper-server', 'exe', 'whisperServer', 'cfg-whisper-server');
+  bindPick('pick-cv-archive', 'tgz', 'commonVoiceArchive', 'cfg-cv-archive');
+  wireCvBrowser();
 }
 
 window.voz.onProgress((progress) => {

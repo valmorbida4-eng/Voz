@@ -342,3 +342,11 @@ button:disabled { opacity: .45; cursor: default; }
 .field-help { margin: 6px 0 0; font-size: 13px; }
 .link-button { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; font: inherit; cursor: pointer; }
 .warning-text { margin: 8px 0 0; color: var(--danger, #e5484d); font-size: 13px; }
+.voice-tools { margin-top: 8px; }
+.voice-tools .icon-button { font-size: 15px; }
+.cv-filters { display: flex; flex-wrap: wrap; gap: 12px; }
+.cv-filters .voice-field { width: 180px; }
+.cv-row { display: flex; align-items: center; gap: 10px; }
+.cv-row .result-name { min-width: 0; }
+.cv-row button { padding: 6px 11px; font-size: 13px; }
+.rename-dialog { max-width: 420px; }

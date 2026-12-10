@@ -52,6 +52,11 @@
       <div id="engines" class="checks" role="group" aria-label="Motores"></div>
       <label class="voice-field">Voz<select id="voice"></select></label>
     </div>
+    <div class="row voice-tools">
+      <button id="cv-open" type="button">Mais vozes…</button>
+      <button id="voice-rename" class="icon-button" type="button" aria-label="Renomear voz" title="Renomear voz" hidden>✎</button>
+      <button id="voice-remove" class="icon-button" type="button" aria-label="Remover voz" title="Remover voz" hidden>🗑</button>
+    </div>
     <p id="engine-note" class="muted"></p>
     <p id="memory-line" class="muted">Memória: verificando…</p>
     <p id="voice-outro-label" class="row" hidden>
@@ -163,6 +168,10 @@
         <label for="out-dir">Pasta de saída</label>
         <div class="field-row"><input id="out-dir" spellcheck="false" readonly><button id="pick-out" type="button">Selecionar</button></div>
       </div>
+      <div class="field">
+        <label for="cfg-cv-archive">Arquivo do Common Voice (.tar.gz)</label>
+        <div class="field-row"><input id="cfg-cv-archive" spellcheck="false" readonly><button id="pick-cv-archive" type="button">Selecionar</button></div>
+      </div>
       <h3 class="subsection">Transcrição</h3>
       <div class="field">
         <label for="cfg-whisper-exe">Executável do Whisper (whisper-cli)</label>
@@ -206,6 +215,35 @@
         <button id="save-config" class="primary" type="button">Salvar configurações</button>
       </div>
     </div>
+</dialog>
+
+<dialog id="cv-browser" class="settings-dialog" closedby="any" aria-labelledby="cv-title">
+    <div class="overlay-head">
+      <h2 id="cv-title">Mais vozes</h2>
+      <button id="cv-close" type="button">Voltar</button>
+    </div>
+    <div class="overlay-body">
+      <div class="cv-filters">
+        <label class="voice-field">Sexo<select id="cv-gender"></select></label>
+        <label class="voice-field">Sotaque<select id="cv-accent"></select></label>
+        <label class="voice-field">Idade<select id="cv-age"></select></label>
+      </div>
+      <p id="cv-status" class="muted" role="status"></p>
+      <p id="cv-error" class="warning-text" role="alert" hidden><span id="cv-error-text"></span> <button id="cv-error-settings" class="link-button" type="button">Abrir Configurações</button></p>
+      <ul id="cv-list" class="results cv-list"></ul>
+    </div>
+</dialog>
+
+<dialog id="voice-rename-dialog" class="settings-dialog rename-dialog" closedby="any" aria-labelledby="voice-rename-title">
+    <form id="voice-rename-form" class="overlay-body">
+      <h2 id="voice-rename-title">Renomear voz</h2>
+      <label for="voice-rename-input">Novo nome</label>
+      <input id="voice-rename-input" spellcheck="false" autocomplete="off" maxlength="80" required>
+      <div class="actions end">
+        <button id="voice-rename-cancel" type="button">Cancelar</button>
+        <button class="primary" type="submit">Salvar</button>
+      </div>
+    </form>
 </dialog>
 
 <script src="wav16.js" defer></script>

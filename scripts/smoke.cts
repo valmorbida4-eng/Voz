@@ -92,6 +92,34 @@ require("../build/main.js");
     await execute("document.querySelector('#close-settings').click()");
     await waitFor("document.querySelector('#settings-overlay').open === false");
 
+    // Mais vozes: canais cv-* aceitos; sem arquivo configurado o índice responde ok:false com mensagem.
+    for (const channel of ["cv-index", "cv-clip", "cv-add-voice", "cv-rename-voice", "cv-remove-voice"]) {
+      assert.equal(
+        await execute(`window.voz.invoke('${channel}', {}).then(() => true, () => false)`),
+        true,
+        `canal ${channel} na allowlist`,
+      );
+    }
+    const cvIndex = await execute("window.voz.invoke('cv-index')");
+    assert.equal(cvIndex.ok, true);
+    // O padrão pode achar um arquivo real nesta máquina; sem ele, a resposta traz a mensagem.
+    const cvHasArchive = cvIndex.data.ok === true;
+    if (cvHasArchive) assert.ok(Array.isArray(cvIndex.data.speakers));
+    else assert.ok(String(cvIndex.data.error).includes("Common Voice"), "erro do cv-index: " + cvIndex.data.error);
+    assert.equal(await execute("document.querySelector('#cfg-cv-archive') !== null && document.querySelector('#pick-cv-archive') !== null"), true);
+    assert.equal(await execute("document.querySelector('#voice-rename').hidden && document.querySelector('#voice-remove').hidden"), true);
+    await execute("document.querySelector('#cv-open').click()");
+    await waitFor("document.querySelector('#cv-browser').open === true");
+    if (cvHasArchive) {
+      await waitFor("document.querySelector('#cv-gender').options.length > 0");
+      assert.equal(await execute("document.querySelector('#cv-gender').options[0].textContent"), "Todos");
+    } else {
+      await waitFor("document.querySelector('#cv-error').hidden === false");
+      assert.ok(await execute("document.querySelector('#cv-error-text').textContent.includes('Common Voice')"));
+    }
+    await execute("document.querySelector('#cv-close').click()");
+    await waitFor("document.querySelector('#cv-browser').open === false");
+
     // Contador, estimativa e limite de 10.000 caracteres.
     await execute(`(() => { const text = document.querySelector('#text');
       text.value = 'Olá, isto é um teste.';

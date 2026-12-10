@@ -21,6 +21,8 @@ export interface DefaultPaths {
   model: string;
   tokenizer: string;
   voices: { padrao: string; alternativa: string };
+  /** Pacote `.tar.gz` do Common Voice (navegador de vozes). */
+  commonVoiceArchive: string;
 }
 
 function wordCount(text: string): number {
@@ -243,6 +245,7 @@ export function defaultPaths(platform: string): DefaultPaths {
         padrao: 'C:\\higgs\\vozes\\voz-padrao.wav',
         alternativa: 'C:\\higgs\\vozes\\voz-alternativa.wav',
       },
+      commonVoiceArchive: 'C:\\higgs\\vozes\\1784654835483-pt-BR.tar.gz',
     };
   }
   return {
@@ -250,5 +253,6 @@ export function defaultPaths(platform: string): DefaultPaths {
     model: '',
     tokenizer: '',
     voices: { padrao: '', alternativa: '' },
+    commonVoiceArchive: '',
   };
 }

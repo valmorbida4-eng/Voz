@@ -26,6 +26,8 @@ export interface Config {
   whisperModel: string;
   /** Executável `whisper-server` do whisper.cpp (ditado). */
   whisperServer: string;
+  /** Pacote `.tar.gz` do Common Voice (navegador de vozes). */
+  commonVoiceArchive: string;
   /** Idioma da transcrição: português fixo ou detecção automática. */
   whisperLang: WhisperLang;
   /** Gera também o `.srt` além do `.txt`. */
@@ -52,6 +54,7 @@ export const PATH_FIELDS = [
   'whisperExe',
   'whisperModel',
   'whisperServer',
+  'commonVoiceArchive',
 ] as const;
 
 export type PathField = (typeof PATH_FIELDS)[number];
@@ -148,6 +151,7 @@ export function defaultConfig(
     whisperExe: whisper.exe,
     whisperModel: whisper.model,
     whisperServer: defaultWhisperServerPath(platform),
+    commonVoiceArchive: defaults.commonVoiceArchive,
     whisperLang: 'pt',
     whisperSrt: true,
     whisperDevice: 'cpu',

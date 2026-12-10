@@ -204,3 +204,11 @@ test('defaultPaths win32 usa os padrões do spec', () => {
 test('MAX_CHARS é 10.000', () => {
   assert.strictEqual(tts.MAX_CHARS, 10000);
 });
+
+test('defaultPaths: pacote do Common Voice por sistema', () => {
+  assert.strictEqual(
+    tts.defaultPaths('win32').commonVoiceArchive,
+    'C:\\higgs\\vozes\\1784654835483-pt-BR.tar.gz',
+  );
+  assert.strictEqual(tts.defaultPaths('linux').commonVoiceArchive, '');
+});

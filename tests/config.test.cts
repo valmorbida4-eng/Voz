@@ -201,3 +201,18 @@ test('isPathField reconhece os caminhos do Whisper', () => {
   assert.strictEqual(isPathField('whisperExe'), true);
   assert.strictEqual(isPathField('whisperModel'), true);
 });
+
+test('commonVoiceArchive é campo de caminho com validação', () => {
+  assert.strictEqual(isPathField('commonVoiceArchive'), true);
+  assert.strictEqual(base.commonVoiceArchive, defaultPaths(platform).commonVoiceArchive);
+  const abs = path.join(os.tmpdir(), 'cv.tar.gz');
+  assert.strictEqual(loadConfig(base, { commonVoiceArchive: abs }).commonVoiceArchive, abs);
+  assert.strictEqual(
+    loadConfig(base, { commonVoiceArchive: 'relativo/cv.tar.gz' }).commonVoiceArchive,
+    base.commonVoiceArchive,
+  );
+  assert.strictEqual(
+    applyCommon(base, { commonVoiceArchive: abs }).commonVoiceArchive,
+    base.commonVoiceArchive,
+  );
+});

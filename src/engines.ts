@@ -101,10 +101,45 @@ function readRefText(fsApi: VoicesFs, wav: string): string | null {
   }
 }
 
+function readJsonLabel(fsApi: VoicesFs, wav: string): string | null {
+  const json = wav.replace(/\.wav$/i, '.json');
+  try {
+    if (!fsApi.existsSync(json)) return null;
+    const data: unknown = JSON.parse(fsApi.readFileSync(json, 'utf8'));
+    const label = (data as { label?: unknown } | null)?.label;
+    return typeof label === 'string' && label.trim() ? label.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Rótulo legível de uma voz a partir de gênero e sotaque. `taken` lista
+ * rótulos já usados; repetidos ganham sufixo numérico (2, 3, ...).
+ */
+export function voiceLabel(
+  meta: { gender?: string; accent?: string },
+  taken: string[],
+): string {
+  const g = (meta.gender ?? '').toLowerCase();
+  const person =
+    g === 'male_masculine' || g === 'male'
+      ? 'Homem'
+      : g === 'female_feminine' || g === 'female'
+        ? 'Mulher'
+        : 'Pessoa';
+  const base = `${person} · ${meta.accent?.trim() || 'sem sotaque'}`;
+  if (!taken.includes(base)) return base;
+  let n = 2;
+  while (taken.includes(`${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}
+
 /**
  * Vozes disponíveis na pasta de vozes: padrão e alternativa (se os WAVs
  * existirem) e extras `extras/ref-cv-*.wav`, cada uma com a transcrição do
- * `.txt` de mesmo nome (null quando ausente ou vazia).
+ * `.txt` de mesmo nome (null quando ausente ou vazia) e o rótulo do `.json`
+ * de mesmo nome (`{label}`), com o nome do arquivo como alternativa.
  */
 export function listVoices(dir: string, fsApi: VoicesFs = realFs): Voice[] {
   const voices: Voice[] = [];
@@ -134,7 +169,7 @@ export function listVoices(dir: string, fsApi: VoicesFs = realFs): Voice[] {
     const stem = name.replace(/\.wav$/i, '');
     voices.push({
       id: 'extra:' + stem,
-      label: stem.replace(/^ref-cv-/i, '').replace(/[-_]+/g, ' '),
+      label: readJsonLabel(fsApi, wav) ?? stem.replace(/^ref-cv-/i, '').replace(/[-_]+/g, ' '),
       wav,
       refText: readRefText(fsApi, wav),
     });

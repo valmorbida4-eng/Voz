@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { ENGINES, listVoices, defaultPython, isEngineId, offersOwnVoice } = require('../build/engines');
+const { ENGINES, listVoices, defaultPython, isEngineId, offersOwnVoice, voiceLabel } = require('../build/engines');
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voz-engines-'));
@@ -131,4 +131,43 @@ test('listVoices usa o fsApi recebido em vez do fs real', () => {
   assert.deepStrictEqual(voices.map((v) => v.id), ['padrao', 'extra:ref-cv-ana']);
   assert.strictEqual(voices[1].refText, 'texto da ana');
   assert.ok(calls.length > 0, 'deve chamar o fsApi injetado');
+});
+
+test('listVoices usa o label do .json ao lado do wav', (t) => {
+  const dir = tempDir(t);
+  fs.mkdirSync(path.join(dir, 'extras'));
+  fs.writeFileSync(path.join(dir, 'extras', 'ref-cv-ana.wav'), 'x');
+  fs.writeFileSync(path.join(dir, 'extras', 'ref-cv-ana.json'), JSON.stringify({ label: 'Mulher · carioca' }));
+  const voices = listVoices(dir);
+  assert.strictEqual(voices[0].label, 'Mulher · carioca');
+});
+
+test('listVoices cai no nome do arquivo com .json inválido ou label vazio', (t) => {
+  const dir = tempDir(t);
+  fs.mkdirSync(path.join(dir, 'extras'));
+  fs.writeFileSync(path.join(dir, 'extras', 'ref-cv-a-b.wav'), 'x');
+  fs.writeFileSync(path.join(dir, 'extras', 'ref-cv-a-b.json'), '{nao é json');
+  fs.writeFileSync(path.join(dir, 'extras', 'ref-cv-c.wav'), 'x');
+  fs.writeFileSync(path.join(dir, 'extras', 'ref-cv-c.json'), JSON.stringify({ label: '  ' }));
+  fs.writeFileSync(path.join(dir, 'extras', 'ref-cv-d.wav'), 'x');
+  fs.writeFileSync(path.join(dir, 'extras', 'ref-cv-d.json'), JSON.stringify({ label: 5 }));
+  const voices = listVoices(dir);
+  assert.deepStrictEqual(voices.map((v) => v.label), ['a b', 'c', 'd']);
+});
+
+test('voiceLabel monta rótulo por gênero e sotaque', () => {
+  assert.strictEqual(voiceLabel({ gender: 'female_feminine', accent: 'carioca' }, []), 'Mulher · carioca');
+  assert.strictEqual(voiceLabel({ gender: 'male_masculine', accent: 'sul' }, []), 'Homem · sul');
+  assert.strictEqual(voiceLabel({ gender: 'male', accent: 'sul' }, []), 'Homem · sul');
+  assert.strictEqual(voiceLabel({ gender: 'female', accent: 'sul' }, []), 'Mulher · sul');
+  assert.strictEqual(voiceLabel({}, []), 'Pessoa · sem sotaque');
+  assert.strictEqual(voiceLabel({ gender: 'outro', accent: '  ' }, []), 'Pessoa · sem sotaque');
+});
+
+test('voiceLabel desambigua rótulos repetidos', () => {
+  assert.strictEqual(voiceLabel({ gender: 'female', accent: 'carioca' }, ['Mulher · carioca']), 'Mulher · carioca 2');
+  assert.strictEqual(
+    voiceLabel({ gender: 'female', accent: 'carioca' }, ['Mulher · carioca', 'Mulher · carioca 2']),
+    'Mulher · carioca 3',
+  );
 });

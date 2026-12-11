@@ -38,7 +38,7 @@ dependências npm de produção.
 
 | Sistema | Pacote | Arquitetura |
 | --- | --- | --- |
-| Windows | `Voz-Setup-0.4.2-win-x64.exe` | x64 |
+| Windows | `Voz-Setup-0.5.0-win-x64.exe` | x64 |
 | Linux | AppImage, DEB ou RPM | x64 e ARM64 |
 
 No Windows, abra o instalador e use o menu Iniciar ou o atalho. No Linux,
@@ -60,6 +60,10 @@ Na tela:
 - **Voz de referência:** conforme o motor — padrão, alternativa, extras
   `extras/ref-cv-*.wav` (transcrição no `.txt` de mesmo nome), "Voz própria
   do modelo" (Chatterbox) ou outro WAV. O Qwen usa o `.txt` como `ref_text`.
+- **Mais vozes…:** abre o arquivo do Common Voice indicado nas Configurações
+  (`.tar.gz`), filtra pessoas por sexo, sotaque e idade, toca uma amostra e
+  adiciona a voz em `extras/` (cerca de 10 s, decodificada no próprio Voz).
+  Vozes extras podem ser renomeadas (✎) e removidas (🗑).
 - **Memória:** a seção Voz traz a linha "Memória: RAM livre X de Y GB; VRAM
   livre X de Y GB". Ao marcar um motor (e ao abrir), a Voz compara a memória
   livre com a necessidade estimada dos motores marcados (Chatterbox e

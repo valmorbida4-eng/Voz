@@ -3,6 +3,13 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [0.5.0] - 2026-12-11
+
+### Adicionado
+- Navegador "Mais vozes…" na aba Falar: lê o arquivo do Common Voice local (`.tar.gz`), filtra pessoas por sexo, sotaque e idade, toca uma amostra e adiciona a voz em `extras/` juntando trechos até cerca de 10 s. O mp3 é decodificado no próprio Voz, sem ffmpeg.
+- Vozes extras com nome legível ("Mulher · carioca"), vindo de um `.json` ao lado do `.wav`; podem ser renomeadas e removidas.
+- Campo do arquivo do Common Voice nas Configurações.
+
 ## [0.4.2] - 2026-12-09
 
 ### Adicionado

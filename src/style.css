@@ -336,13 +336,15 @@ button:disabled { opacity: .45; cursor: default; }
   .topbar { flex-wrap: wrap; }
   .voz-row { flex-wrap: wrap; }
   .checks { flex-wrap: wrap; }
-  .voice-field { width: 100%; }
+  .voice-field, .voice-col { width: 100%; }
 }
 
 .field-help { margin: 6px 0 0; font-size: 13px; }
 .link-button { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; font: inherit; cursor: pointer; }
 .warning-text { margin: 8px 0 0; color: var(--danger, #e5484d); font-size: 13px; }
-.voice-tools { margin-top: 8px; }
+.voice-col { display: flex; flex-direction: column; flex: 0 0 auto; }
+.voice-tools { margin-top: 6px; gap: 6px; }
+.voice-tools button { padding: 4px 10px; font-size: 13px; }
 .voice-tools .icon-button { font-size: 15px; }
 .cv-filters { display: flex; flex-wrap: wrap; gap: 12px; }
 .cv-filters .voice-field { width: 180px; }

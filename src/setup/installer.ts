@@ -26,9 +26,11 @@ export interface InstallDeps {
   download: typeof downloadFile;
   /** Cria o worker de teste para o Python do venv. */
   worker?: (python: string) => TestWorker;
-  hfBytes?: (repo: string) => Promise<number | null>;
+  hfBytes?: (repo: string, signal?: AbortSignal) => Promise<number | null>;
   platform?: NodeJS.Platform;
   arch?: string;
+  /** Monta o plano; injetável nos testes. */
+  buildPlan?: typeof buildPlan;
 }
 
 export interface InstallResult {
@@ -71,7 +73,7 @@ export async function installEngines(
   const arch = deps.arch ?? process.arch;
   const win = platform === 'win32';
   const p = win ? path.win32 : path.posix;
-  const hfBytes = deps.hfBytes ?? ((repo: string) => hfRepoBytes(repo));
+  const hfBytes = deps.hfBytes ?? ((repo: string, s?: AbortSignal) => hfRepoBytes(repo, s));
   const makeWorker = deps.worker ?? defaultWorker;
   const { signal } = hooks;
 
@@ -85,7 +87,9 @@ export async function installEngines(
   };
   const ask = async (item: DownloadItem | undefined): Promise<void> => {
     check();
-    if (item && !(await hooks.confirm(item))) throw new Error(CANCELLED);
+    // Sem item no plano não há confirmação: nunca baixar assim.
+    if (!item) throw new Error('Item do plano não encontrado; download sem confirmação recusado.');
+    if (!(await hooks.confirm(item))) throw new Error(CANCELLED);
   };
   const exec = async (step: string, cmd: string, args: string[]): Promise<string> => {
     check();
@@ -104,20 +108,30 @@ export async function installEngines(
   let uv = findFile(uvDir, uvName);
   const haveVenv = fs.existsSync(python);
   const weightSizes: Partial<Record<PyEngine, number | null>> = {};
-  for (const id of engines) weightSizes[id] = await hfBytes(RECIPES[id].hfRepo);
-  const plan = buildPlan(engines, { uv: !!uv, venv: haveVenv, weights: {} }, { uv: null, weights: weightSizes });
+  for (const id of engines) weightSizes[id] = await hfBytes(RECIPES[id].hfRepo, signal);
+  const plan = (deps.buildPlan ?? buildPlan)(engines, { uv: !!uv, venv: haveVenv, weights: {} }, { uv: null, weights: weightSizes });
   const find = (kind: DownloadItem['kind'], name?: string): DownloadItem | undefined =>
     plan.find((i) => i.kind === kind && (name === undefined || i.name === name));
 
   // uv
-  const uvItem = find('uv');
-  if (uvItem) {
-    await ask(uvItem);
+  if (!uv) {
+    await ask(find('uv'));
     const url = uvAssetUrl(platform, arch);
-    const archive = p.join(uvDir, url.slice(url.lastIndexOf('/') + 1));
-    await deps.download(url, archive, (done, total) => hooks.progress({ step: 'uv', done, total }), signal);
-    await exec('uv', tarCommand(platform), [win ? '-xf' : '-xzf', archive, '-C', uvDir]);
-    fs.rmSync(archive, { force: true });
+    // Extrai numa pasta temporária e só renomeia para <root>/uv se der certo.
+    const tmpDir = p.join(root, 'uv.tmp');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const archive = p.join(tmpDir, url.slice(url.lastIndexOf('/') + 1));
+    try {
+      await deps.download(url, archive, (done, total) => hooks.progress({ step: 'uv', done, total }), signal);
+      await exec('uv', tarCommand(platform), [win ? '-xf' : '-xzf', archive, '-C', tmpDir]);
+      fs.rmSync(archive, { force: true });
+      fs.rmSync(uvDir, { recursive: true, force: true });
+      fs.renameSync(tmpDir, uvDir);
+    } catch (err) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      throw err;
+    }
     uv = findFile(uvDir, uvName) ?? p.join(uvDir, uvName);
   }
   const uvExe = uv as string;
@@ -145,19 +159,33 @@ export async function installEngines(
     await ask(find('weights', r.hfRepo));
     await exec(`pesos:${id}`, python, [
       '-c',
-      `from huggingface_hub import snapshot_download as s; s('${r.hfRepo}')`,
+      'import sys; from huggingface_hub import snapshot_download as s; s(sys.argv[1])',
+      r.hfRepo,
     ]);
 
     check();
     hooks.progress({ step: `teste:${id}`, done: 0, total: null });
     const worker = makeWorker(python);
+    let onAbort: (() => void) | null = null;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(new Error(CANCELLED));
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    aborted.catch(() => undefined);
     try {
-      await worker.load(id);
-      await worker.say({ text: TEST_PHRASE, ref: null, ref_text: null, out: p.join(root, `teste-${id}.wav`) });
+      await Promise.race([
+        (async () => {
+          await worker.load(id);
+          await worker.say({ text: TEST_PHRASE, ref: null, ref_text: null, out: p.join(root, `teste-${id}.wav`) });
+        })(),
+        aborted,
+      ]);
       tested[id] = true;
     } catch (err) {
+      if (signal.aborted) throw new Error(CANCELLED);
       hooks.log(`Teste do ${id} falhou: ${(err as Error).message}`);
     } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
       await worker.kill();
     }
   }

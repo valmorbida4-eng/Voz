@@ -22,13 +22,42 @@ export type ProcRunner = (
   signal?: AbortSignal,
 ) => Promise<{ code: number; stdout: string }>;
 
+/** Encerra a árvore do processo: taskkill /T no Windows, grupo (-pid) no Linux. */
+export function killTree(
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+  spawnFn: typeof spawn = spawn,
+  killFn: (pid: number, sig: NodeJS.Signals) => void = process.kill,
+): void {
+  if (platform === 'win32') {
+    const k = spawnFn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    k.on('error', () => undefined);
+    return;
+  }
+  try {
+    killFn(-pid, 'SIGKILL');
+  } catch {
+    try {
+      killFn(pid, 'SIGKILL');
+    } catch {
+      /* já saiu */
+    }
+  }
+}
+
 export const runProcess: ProcRunner = (cmd, args, onLine, signal) =>
   new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error('Instalação cancelada.'));
       return;
     }
-    const child = spawn(cmd, args, { shell: false, windowsHide: true, signal });
+    // No Linux, detached cria um grupo próprio para matar a árvore com -pid.
+    const child = spawn(cmd, args, { shell: false, windowsHide: true, detached: process.platform !== 'win32' });
+    const onAbort = (): void => {
+      if (typeof child.pid === 'number') killTree(child.pid);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.on('close', () => signal?.removeEventListener('abort', onAbort));
     let stdout = '';
     const bufs: Record<string, string> = { out: '', err: '' };
     const feed = (key: string, chunk: Buffer): void => {
@@ -44,7 +73,8 @@ export const runProcess: ProcRunner = (cmd, args, onLine, signal) =>
     child.on('error', (err) => reject(signal?.aborted ? new Error('Instalação cancelada.') : err));
     child.on('close', (code) => {
       for (const k of ['out', 'err']) if (bufs[k]) onLine?.(bufs[k]);
-      resolve({ code: code ?? -1, stdout });
+      if (signal?.aborted) reject(new Error('Instalação cancelada.'));
+      else resolve({ code: code ?? -1, stdout });
     });
   });
 
@@ -101,9 +131,17 @@ export function tarCommand(platform: NodeJS.Platform = process.platform): string
 }
 
 /** Soma de `siblings[].size` do repositório no Hugging Face; null se falhar. */
-export async function hfRepoBytes(repo: string, fetchFn: typeof fetch = fetch): Promise<number | null> {
+export async function hfRepoBytes(
+  repo: string,
+  signal?: AbortSignal,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs = 10000,
+): Promise<number | null> {
   try {
-    const res = await fetchFn(`https://huggingface.co/api/models/${repo}?blobs=true`);
+    const t = AbortSignal.timeout(timeoutMs);
+    const res = await fetchFn(`https://huggingface.co/api/models/${repo}?blobs=true`, {
+      signal: signal ? AbortSignal.any([signal, t]) : t,
+    });
     if (!res.ok) return null;
     const data = (await res.json()) as { siblings?: { size?: number }[] };
     if (!Array.isArray(data.siblings)) return null;

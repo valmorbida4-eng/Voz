@@ -248,6 +248,52 @@ Exemplo:
 Voz.exe --engine=chatterbox --model=C:\models\HiggsTTS3\higgs-v3-tts-q8_0.gguf
 ```
 
+## Modo servidor
+
+O Voz também roda sem janela: um servidor Node serve a mesma interface no
+navegador, protegida por token. Serve para uma VPS, para o Colab ou para usar o
+Voz de outra máquina.
+
+```bash
+npm ci
+npm run setup -- --motores kokoro --sim   # instala os motores Python (uv)
+npm run servidor
+```
+
+Ao subir, o servidor imprime uma vez o link de acesso:
+`Voz no navegador: http://127.0.0.1:8790/?token=<token>`. Abra o link: o token
+vira o cookie `voz_token` e você é levado para `/`.
+
+Opções de `npm run servidor`:
+
+- `--porta <n>`: porta (padrão `8790`).
+- `--host <endereço>`: endereço de escuta (padrão `127.0.0.1`).
+- `--novo-token`: gera um token novo e invalida o anterior.
+- `--pasta <dir>`: pasta de dados (padrão `~/.voz`, a mesma do
+  `npm run setup`; o servidor usa o `python-env` dela se `config.python`
+  estiver vazio).
+
+O token vem da variável `VOZ_TOKEN` (pelo menos 32 caracteres entre
+`A-Z a-z 0-9 . _ ~ -`) ou, se ela não existir, do arquivo `<pasta>/config/token`,
+criado na primeira execução e mantido entre reinícios.
+
+**Segurança.** O link com token dá acesso total ao Voz: não o compartilhe. Fora
+do seu computador, prefira um túnel ou um proxy reverso com HTTPS (nginx,
+Caddy) na frente do servidor, que continua em `127.0.0.1`. Use
+`--host 0.0.0.0` só de propósito, e nunca sem HTTPS na frente.
+
+**Diferenças no navegador.** Não há ditado, colar no app ativo, atalho global
+nem atualização automática. Arquivos de referência são enviados por upload (até
+50 MB por arquivo), e "abrir pasta" e "mostrar item" viram download.
+
+### Colab
+
+O notebook [`colab/Voz.ipynb`](colab/Voz.ipynb) monta tudo no Google Colab:
+clona o repositório, instala o Node 22 e o Kokoro, sobe o servidor e abre um
+túnel `cloudflared`; a última célula imprime o link `.../?token=...`. Sem GPU,
+os motores Python rodam em CPU e o Higgs aparece como indisponível, com a razão.
+O ambiente do Colab é temporário: ao fechar a sessão, os dados somem.
+
 ## Atualizações
 
 A Voz verifica as releases do GitHub do repositório `valmorbida4-eng/Voz` ao

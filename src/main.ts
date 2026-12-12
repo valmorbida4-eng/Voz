@@ -62,7 +62,7 @@ import { RECIPES, type PyEngine } from './setup/catalog';
 import { buildPlan, type DownloadItem } from './setup/plan';
 import { downloadFile, hfRepoBytes, runProcess } from './setup/uv';
 import { installEngines } from './setup/installer';
-import { shouldSwitchPython } from './setup/switch';
+import { probeBefore, shouldSwitchPython } from './setup/switch';
 import {
   applyCommon,
   defaultConfig,
@@ -1516,8 +1516,7 @@ async function setupInstall(input: Input) {
     // O que o Python atual já tinha: espera o probe dele terminar.
     ensureProbe();
     if (probeInFlight) await probeInFlight.catch(() => undefined);
-    const probe = probeCache;
-    const before = probe && probe.python === config.python && !probe.error ? probe.engines : null;
+    const before = probeBefore(probeCache, config.python);
     if (abort.signal.aborted) throw new Error('Instalação cancelada.');
     const result = await installEngines(
       engines,

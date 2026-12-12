@@ -14,3 +14,25 @@ export function shouldSwitchPython(
   if (!before) return false;
   return (Object.keys(tested) as PyEngine[]).some((id) => tested[id] === true && before[id] !== true);
 }
+
+/** Resultado do probe, como o main o guarda. */
+export interface ProbeResult {
+  python: string;
+  engines: Partial<Record<PyEngine, boolean>> | null;
+  error: string | null;
+}
+
+/**
+ * Motores que o Python atual já tinha. Python vazio ou probe concluído com
+ * erro contam como nenhum motor (`{}`); null só se o probe não terminou ou é
+ * de outro Python.
+ */
+export function probeBefore(
+  probe: ProbeResult | undefined,
+  python: string,
+): Partial<Record<PyEngine, boolean>> | null {
+  if (!python) return {};
+  if (!probe || probe.python !== python) return null;
+  if (probe.error) return {};
+  return probe.engines ?? {};
+}

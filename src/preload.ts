@@ -32,6 +32,13 @@ const channels = new Set([
   'update-install',
   'update-last-install',
   'update-open-release',
+  'setup-state',
+  'setup-plan',
+  'setup-confirm',
+  'setup-install',
+  'setup-cancel',
+  'setup-seen',
+  'setup-higgs-help',
 ]);
 
 contextBridge.exposeInMainWorld('voz', {
@@ -62,6 +69,9 @@ contextBridge.exposeInMainWorld('voz', {
   },
   onUpdate(listener: (update: unknown) => void) {
     ipcRenderer.on('update', (_event, update: unknown) => listener(update));
+  },
+  onSetup(listener: (event: unknown) => void) {
+    ipcRenderer.on('setup', (_event, payload: unknown) => listener(payload));
   },
   onArgs(listener: (payload: unknown) => void) {
     ipcRenderer.on('args', (_event, payload: unknown) => listener(payload));

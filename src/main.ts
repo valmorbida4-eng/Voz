@@ -58,6 +58,10 @@ import { parseArgs, type ParsedArgs } from './args';
 import { whisperUnavailableReason, dictationMissing, WHISPER_DOWNLOADS, bundledWhisperPaths, withBundledWhisper } from './whisper';
 import { WhisperServer } from './whisper-server';
 import { pasteText, type ExecFileFn } from './paste';
+import { RECIPES, type PyEngine } from './setup/catalog';
+import { buildPlan, type DownloadItem } from './setup/plan';
+import { downloadFile, hfRepoBytes, runProcess } from './setup/uv';
+import { installEngines } from './setup/installer';
 import {
   applyCommon,
   defaultConfig,
@@ -1441,6 +1445,124 @@ function disposeDictate(): void {
   registeredShortcut = '';
 }
 
+// --- Assistente "Preparar motores" -------------------------------------------
+
+const PY_ENGINES: PyEngine[] = ['chatterbox', 'qwen', 'kokoro'];
+/** Instalação em curso (uma por vez). */
+let setupAbort: AbortController | undefined;
+/** Confirmações de download esperando resposta da janela, por id. */
+const setupPending = new Map<number, (ok: boolean) => void>();
+let setupNextId = 1;
+
+function readPyEngines(raw: unknown): PyEngine[] {
+  if (!Array.isArray(raw)) return [];
+  return PY_ENGINES.filter((id) => raw.includes(id));
+}
+
+function setupRoot(): string {
+  return app.getPath('userData');
+}
+
+function setupVenvPython(): string {
+  const env = path.join(setupRoot(), 'python-env');
+  return process.platform === 'win32' ? path.join(env, 'Scripts', 'python.exe') : path.join(env, 'bin', 'python');
+}
+
+/** Recusa todas as confirmações pendentes (cancelar ou fechar o diálogo). */
+function rejectSetupPending(): void {
+  for (const resolve of setupPending.values()) resolve(false);
+  setupPending.clear();
+}
+
+async function setupPlan(input: Input): Promise<DownloadItem[]> {
+  const engines = readPyEngines(input.engines);
+  const weights: Partial<Record<PyEngine, number | null>> = {};
+  for (const id of engines) weights[id] = await hfRepoBytes(RECIPES[id].hfRepo);
+  const uvDir = path.join(setupRoot(), 'uv');
+  const haveUv = fs.existsSync(uvDir) && fs.readdirSync(uvDir).length > 0;
+  return buildPlan(engines, { uv: haveUv, venv: fs.existsSync(setupVenvPython()), weights: {} }, { uv: null, weights });
+}
+
+async function setupInstall(input: Input) {
+  const engines = readPyEngines(input.engines);
+  if (!engines.length) throw new Error('Marque pelo menos um motor.');
+  if (setupAbort) throw new Error('Já há uma instalação em curso.');
+  if (session.busy) throw new Error('Espere a geração ou a transcrição terminar.');
+  const abort = new AbortController();
+  setupAbort = abort;
+  // O que o Python atual já tinha antes da instalação.
+  const before = probeCache && probeCache.python === config.python ? probeCache.engines : null;
+  try {
+    const result = await installEngines(
+      engines,
+      setupRoot(),
+      {
+        signal: abort.signal,
+        log: (line) => send('setup', { type: 'log', line }),
+        progress: (p) => send('setup', { type: 'progress', ...p }),
+        confirm: (item) =>
+          new Promise<boolean>((resolve) => {
+            if (abort.signal.aborted) return resolve(false);
+            const id = setupNextId++;
+            setupPending.set(id, resolve);
+            send('setup', { type: 'confirm', id, item });
+          }),
+      },
+      {
+        run: runProcess,
+        download: downloadFile,
+        worker: (python) => new PyWorker({ python, script: workerScript(), idleMs: 0 }),
+      },
+    );
+    // Só troca o Python se algum motor passou no teste e o atual não o tinha.
+    const gained = engines.some((id) => result.tested[id] && !(before && before[id]));
+    let switched = false;
+    if (gained && config.python !== result.python) {
+      config = { ...config, python: result.python };
+      persistConfig();
+      switched = true;
+    }
+    probeCache = undefined;
+    ensureProbe();
+    return { ...result, switched };
+  } finally {
+    rejectSetupPending();
+    if (setupAbort === abort) setupAbort = undefined;
+  }
+}
+
+function setupCancel(): void {
+  setupAbort?.abort();
+  rejectSetupPending();
+}
+
+function setupConfirm(input: Input): void {
+  const id = typeof input.id === 'number' ? input.id : -1;
+  const resolve = setupPending.get(id);
+  if (!resolve) return;
+  setupPending.delete(id);
+  resolve(input.ok === true);
+}
+
+function setupSeen(): void {
+  if (config.setupSeen) return;
+  config = { ...config, setupSeen: true };
+  persistConfig();
+}
+
+/** O HiggsTTS.cpp não é público: só passos e links, sem download. */
+function setupHiggsHelp(): { steps: string[]; links: string[] } {
+  return {
+    steps: [
+      'O repositório do HiggsTTS.cpp ainda não é público: peça acesso.',
+      'Compile o higgs_cli seguindo o README do repositório.',
+      'Tenha o modelo .gguf e o tokenizador.',
+      'Em Configurações, indique o higgs_cli, o modelo e o tokenizador.',
+    ],
+    links: ['https://github.com/valmorbida4-eng/HiggsTTS.cpp'],
+  };
+}
+
 function handlers(): Record<string, (input: Input) => unknown> {
   return {
     state: () => appState(),
@@ -1483,6 +1605,17 @@ function handlers(): Record<string, (input: Input) => unknown> {
     'cv-add-voice': (input) => cvAddVoice(input),
     'cv-rename-voice': (input) => cvRenameVoice(input),
     'cv-remove-voice': (input) => cvRemoveVoice(input),
+    'setup-state': () => {
+      ensureProbe();
+      const python = setupVenvPython();
+      return { engines: engineInfos(), venv: fs.existsSync(python) ? python : null };
+    },
+    'setup-plan': (input) => setupPlan(input),
+    'setup-confirm': (input) => setupConfirm(input),
+    'setup-install': (input) => setupInstall(input),
+    'setup-cancel': () => setupCancel(),
+    'setup-seen': () => setupSeen(),
+    'setup-higgs-help': () => setupHiggsHelp(),
     'open-out-dir': (input) => openOutDir(input),
     'show-item': (input) => {
       // Só abre no gerenciador de arquivos itens da pasta de saída ou do cache.

@@ -216,3 +216,15 @@ test('commonVoiceArchive é campo de caminho com validação', () => {
     base.commonVoiceArchive,
   );
 });
+
+// --- setupSeen ---------------------------------------------------------------
+
+test('config antiga sem setupSeen carrega com setupSeen false', () => {
+  const out = loadConfig(base, { voice: 'padrao' });
+  assert.strictEqual(out.setupSeen, false);
+});
+
+test('setupSeen true gravado é preservado', () => {
+  const out = loadConfig(base, { setupSeen: true });
+  assert.strictEqual(out.setupSeen, true);
+});

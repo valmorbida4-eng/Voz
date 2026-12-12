@@ -165,6 +165,7 @@
       <div class="field">
         <label for="cfg-python">Python dos motores locais</label>
         <div class="field-row"><input id="cfg-python" spellcheck="false" readonly><button id="pick-python" type="button">Selecionar</button></div>
+        <p class="muted field-help"><button id="open-setup" class="link-button" type="button">Instalar motores…</button></p>
       </div>
       <div class="field">
         <label for="out-dir">Pasta de saída</label>
@@ -246,6 +247,36 @@
         <button class="primary" type="submit">Salvar</button>
       </div>
     </form>
+</dialog>
+
+<dialog id="setup-dialog" class="settings-dialog" closedby="any" aria-labelledby="setup-title">
+    <div class="overlay-head">
+      <h2 id="setup-title">Preparar motores</h2>
+      <button id="setup-close" type="button">Fechar</button>
+    </div>
+    <div class="overlay-body">
+      <p class="muted">Marque os motores que quer instalar. Cada download pede confirmação.</p>
+      <ul id="setup-engines" class="results setup-engines"></ul>
+      <div id="setup-higgs" class="setup-higgs" hidden>
+        <h3 class="subsection">Higgs</h3>
+        <ol id="setup-higgs-steps"></ol>
+        <p id="setup-higgs-links"></p>
+      </div>
+      <div class="actions">
+        <button id="setup-install" class="primary" type="button">Instalar</button>
+        <button id="setup-cancel" type="button" disabled>Cancelar</button>
+        <button id="setup-retry" type="button" hidden>Tentar de novo</button>
+      </div>
+      <div id="setup-downloads-wrap" hidden>
+        <h3 class="subsection">Downloads</h3>
+        <ul id="setup-downloads" class="results"></ul>
+        <div class="actions end"><button id="setup-accept-all" type="button">Baixar todos</button></div>
+      </div>
+      <progress id="setup-progress" class="setup-progress" max="1" hidden></progress>
+      <p id="setup-step" class="muted" role="status"></p>
+      <p id="setup-numpy" class="warning-text" role="alert" hidden></p>
+      <pre id="setup-log" class="setup-log" hidden></pre>
+    </div>
 </dialog>
 
 <script src="wav16.js" defer></script>

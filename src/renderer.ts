@@ -75,6 +75,7 @@ interface AppConfig {
   dictateShortcut: string;
   dictatePaste: boolean;
   commonVoiceArchive: string;
+  setupSeen: boolean;
 }
 
 interface AppDefaults {
@@ -168,6 +169,27 @@ interface VozApi {
   onResources(listener: (resources: ResourceState) => void): void;
   onUpdate(listener: (update: UpdateInfo) => void): void;
   onArgs(listener: (payload: { engines: string[] | null; warnings: string[]; announcement?: string | null }) => void): void;
+  onSetup(listener: (event: SetupEvent) => void): void;
+}
+
+/** Item de download do assistente (espelha `DownloadItem` do main). */
+interface SetupItem {
+  kind: 'uv' | 'python' | 'pip' | 'weights';
+  name: string;
+  origin: string;
+  bytes: number | null;
+}
+
+type SetupEvent =
+  | { type: 'log'; line: string }
+  | { type: 'progress'; step: string; done: number; total: number | null }
+  | { type: 'confirm'; id: number; item: SetupItem };
+
+interface SetupResult {
+  python: string;
+  numpyChanged: { before: string; after: string } | null;
+  tested: Record<string, boolean>;
+  switched: boolean;
 }
 
 interface Window {
@@ -1887,6 +1909,282 @@ function wireCvBrowser(): void {
   field('voice').addEventListener('change', updateVoiceTools);
 }
 
+// --- Assistente "Preparar motores" -------------------------------------------
+
+const SETUP_PY_ENGINES = ['chatterbox', 'qwen', 'kokoro'];
+const SETUP_LOG_MAX = 500;
+let setupRunning = false;
+/** Já abriu sozinho nesta sessão (não insiste). */
+let setupAutoTried = false;
+/** "Baixar todos": confirma sozinho os itens que ainda vierem. */
+let setupAcceptAll = false;
+/** Decisões tomadas antes do pedido chegar, por chave do item. */
+const setupDecisions = new Map<string, boolean>();
+/** Pedidos de confirmação esperando resposta, por chave do item. */
+const setupAsks = new Map<string, number>();
+const setupLogLines: string[] = [];
+
+function setupKey(item: SetupItem): string {
+  return item.kind + ':' + item.name;
+}
+
+function formatBytes(bytes: number | null): string {
+  if (bytes === null || !(bytes > 0)) return 'tamanho desconhecido';
+  if (bytes >= 1e9) return (bytes / 1e9).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' GB';
+  return Math.max(1, Math.round(bytes / 1e6)).toLocaleString('pt-BR') + ' MB';
+}
+
+function setupLog(line: string): void {
+  setupLogLines.push(line);
+  if (setupLogLines.length > SETUP_LOG_MAX) setupLogLines.splice(0, setupLogLines.length - SETUP_LOG_MAX);
+  const pre = field('setup-log');
+  pre.hidden = false;
+  pre.textContent = setupLogLines.join('\n');
+  pre.scrollTop = pre.scrollHeight;
+}
+
+function setupChosen(): string[] {
+  return Array.from(document.querySelectorAll<HTMLInputElement>('#setup-engines input[data-engine]'))
+    .filter((input) => input.checked && !input.disabled)
+    .map((input) => input.dataset.engine!);
+}
+
+function renderSetupEngines(engines: EngineInfo[]): void {
+  const list = field('setup-engines');
+  list.replaceChildren();
+  for (const info of engines) {
+    const li = document.createElement('li');
+    li.className = 'result';
+    const row = document.createElement('div');
+    row.className = 'result-main';
+    const label = document.createElement('label');
+    label.className = 'check result-name';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.dataset.engine = info.id;
+    const installable = SETUP_PY_ENGINES.includes(info.id);
+    box.disabled = !installable || info.available || setupRunning;
+    box.checked = installable && !info.available;
+    label.append(box, info.label);
+    const meta = document.createElement('span');
+    meta.className = 'result-meta';
+    meta.textContent = info.available ? 'Pronto' : info.reason ?? 'Faltando';
+    row.append(label, meta);
+    li.append(row);
+    list.append(li);
+  }
+  const higgs = engines.find((e) => e.id === 'higgs');
+  field('setup-higgs').hidden = !higgs || higgs.available;
+}
+
+function setupDecide(key: string, ok: boolean): void {
+  const id = setupAsks.get(key);
+  if (id !== undefined) {
+    setupAsks.delete(key);
+    void invoke('setup-confirm', { id, ok });
+  } else {
+    setupDecisions.set(key, ok);
+  }
+  const row = document.querySelector<HTMLElement>('#setup-downloads li[data-key="' + CSS.escape(key) + '"]');
+  if (row) {
+    row.querySelectorAll('button').forEach((b) => (b.disabled = true));
+    const meta = row.querySelector('.setup-choice');
+    if (meta) meta.textContent = ok ? 'Aprovado' : 'Pulado';
+  }
+}
+
+function renderSetupDownloads(items: SetupItem[]): void {
+  const list = field('setup-downloads');
+  list.replaceChildren();
+  for (const item of items) {
+    const key = setupKey(item);
+    const li = document.createElement('li');
+    li.className = 'result';
+    li.dataset.key = key;
+    const row = document.createElement('div');
+    row.className = 'result-main';
+    const name = document.createElement('span');
+    name.className = 'result-name';
+    name.textContent = item.name;
+    const size = document.createElement('span');
+    size.className = 'result-meta';
+    size.textContent = formatBytes(item.bytes);
+    row.append(name, size);
+    const origin = document.createElement('p');
+    origin.className = 'muted field-help';
+    origin.textContent = item.origin;
+    const actions = document.createElement('div');
+    actions.className = 'result-actions';
+    const yes = document.createElement('button');
+    yes.type = 'button';
+    yes.textContent = 'Baixar';
+    yes.addEventListener('click', () => setupDecide(key, true));
+    const no = document.createElement('button');
+    no.type = 'button';
+    no.textContent = 'Pular';
+    no.addEventListener('click', () => setupDecide(key, false));
+    const choice = document.createElement('span');
+    choice.className = 'muted setup-choice';
+    actions.append(yes, no, choice);
+    li.append(row, origin, actions);
+    list.append(li);
+  }
+  field('setup-downloads-wrap').hidden = items.length === 0;
+}
+
+function setSetupRunning(running: boolean): void {
+  setupRunning = running;
+  field<HTMLButtonElement>('setup-install').disabled = running;
+  field<HTMLButtonElement>('setup-cancel').disabled = !running;
+  field<HTMLButtonElement>('setup-progress').hidden = !running;
+  document.querySelectorAll<HTMLInputElement>('#setup-engines input[data-engine]').forEach((input) => {
+    if (running) input.disabled = true;
+  });
+}
+
+async function refreshSetupState(): Promise<void> {
+  const data = await invoke<{ engines: EngineInfo[]; venv: string | null }>('setup-state');
+  renderSetupEngines(data.engines);
+}
+
+async function runSetup(): Promise<void> {
+  const engines = setupChosen();
+  if (!engines.length) {
+    field('setup-step').textContent = 'Marque pelo menos um motor.';
+    return;
+  }
+  setupAcceptAll = false;
+  setupDecisions.clear();
+  setupAsks.clear();
+  field('setup-retry').hidden = true;
+  field('setup-numpy').hidden = true;
+  setSetupRunning(true);
+  field('setup-step').textContent = 'Consultando os tamanhos…';
+  try {
+    renderSetupDownloads(await invoke<SetupItem[]>('setup-plan', { engines }));
+    field('setup-step').textContent = 'Instalando…';
+    const result = await invoke<SetupResult>('setup-install', { engines });
+    if (result.numpyChanged) {
+      const numpy = field('setup-numpy');
+      numpy.textContent = 'O numpy mudou de ' + result.numpyChanged.before + ' para ' + result.numpyChanged.after + '. Teste os outros motores.';
+      numpy.hidden = false;
+    }
+    const failed = engines.filter((id) => !result.tested[id]);
+    field('setup-step').textContent = failed.length
+      ? 'Teste falhou: ' + failed.join(', ') + '. Veja o log.'
+      : result.switched
+        ? 'Pronto. O Python dos motores agora é o do assistente.'
+        : 'Pronto.';
+    field('setup-retry').hidden = failed.length === 0;
+  } catch (err) {
+    field('setup-step').textContent = message(err);
+    field('setup-retry').hidden = false;
+  } finally {
+    setSetupRunning(false);
+    setupAsks.clear();
+    await refreshSetupState().catch(() => undefined);
+  }
+}
+
+function onSetupEvent(event: SetupEvent): void {
+  if (event.type === 'log') {
+    setupLog(event.line);
+  } else if (event.type === 'progress') {
+    const bar = field<HTMLProgressElement>('setup-progress');
+    if (event.total && event.total > 0) {
+      bar.max = event.total;
+      bar.value = event.done;
+    } else {
+      bar.removeAttribute('value');
+    }
+    field('setup-step').textContent = 'Etapa: ' + event.step;
+  } else if (event.type === 'confirm') {
+    const key = setupKey(event.item);
+    if (!document.querySelector('#setup-downloads li[data-key="' + CSS.escape(key) + '"]')) {
+      // Item fora da lista mostrada: acrescenta, para sempre haver nome, origem e tamanho.
+      const items = [event.item];
+      const wrap = field('setup-downloads');
+      const before = Array.from(wrap.children);
+      renderSetupDownloads(items);
+      wrap.prepend(...before);
+    }
+    setupAsks.set(key, event.id);
+    const decided = setupDecisions.get(key);
+    if (decided !== undefined) {
+      setupDecisions.delete(key);
+      setupDecide(key, decided);
+    } else if (setupAcceptAll) {
+      setupDecide(key, true);
+    } else {
+      field('setup-step').textContent = 'Confirme o download: ' + event.item.name + ' (' + formatBytes(event.item.bytes) + ').';
+    }
+  }
+}
+
+async function openSetup(): Promise<void> {
+  const dialog = field<HTMLDialogElement>('setup-dialog');
+  if (!dialog.open) dialog.showModal();
+  field('setup-close').focus();
+  try {
+    await refreshSetupState();
+    const help = await invoke<{ steps: string[]; links: string[] }>('setup-higgs-help');
+    const steps = field('setup-higgs-steps');
+    steps.replaceChildren(...help.steps.map((text) => {
+      const li = document.createElement('li');
+      li.textContent = text;
+      return li;
+    }));
+    const links = field('setup-higgs-links');
+    links.replaceChildren(...help.links.map((url) => {
+      const code = document.createElement('code');
+      code.textContent = url;
+      return code;
+    }));
+  } catch (err) {
+    field('setup-step').textContent = message(err);
+  }
+}
+
+/** Abre sozinho na primeira vez, se nenhum motor estiver disponível. */
+function maybeAutoSetup(): void {
+  if (!state || setupAutoTried || state.config.setupSeen) return;
+  const engines = state.engines;
+  if (!engines.length || engines.some((e) => e.reason === 'Verificando o Python…')) return;
+  setupAutoTried = true;
+  if (engines.some((e) => e.available)) return;
+  void openSetup();
+}
+
+function wireSetup(): void {
+  const dialog = field<HTMLDialogElement>('setup-dialog');
+  field('open-setup').addEventListener('click', () => {
+    setSettingsOpen(false);
+    void openSetup();
+  });
+  field('setup-close').addEventListener('click', () => dialog.close());
+  field('setup-install').addEventListener('click', () => void runSetup());
+  field('setup-retry').addEventListener('click', () => void runSetup());
+  field('setup-cancel').addEventListener('click', () => void invoke('setup-cancel'));
+  field('setup-accept-all').addEventListener('click', () => {
+    setupAcceptAll = true;
+    document.querySelectorAll<HTMLElement>('#setup-downloads li[data-key]').forEach((li) => {
+      const yes = li.querySelector<HTMLButtonElement>('button');
+      if (yes && !yes.disabled) setupDecide(li.dataset.key!, true);
+    });
+  });
+  dialog.addEventListener('close', () => {
+    // Fechar recusa as confirmações pendentes e interrompe a instalação.
+    if (setupRunning || setupAsks.size) void invoke('setup-cancel').catch(() => undefined);
+    setupDecisions.clear();
+    setupAcceptAll = false;
+    if (state && !state.config.setupSeen) {
+      state.config.setupSeen = true;
+      void invoke('setup-seen').catch(() => undefined);
+    }
+  });
+  window.voz.onSetup(onSetupEvent);
+}
+
 function setSettingsOpen(open: boolean): void {
   const dialog = field<HTMLDialogElement>('settings-overlay');
   if (open) {
@@ -1991,6 +2289,7 @@ function wire(): void {
   bindPick('pick-whisper-server', 'exe', 'whisperServer', 'cfg-whisper-server');
   bindPick('pick-cv-archive', 'tgz', 'commonVoiceArchive', 'cfg-cv-archive');
   wireCvBrowser();
+  wireSetup();
 }
 
 window.voz.onProgress((progress) => {
@@ -2048,6 +2347,7 @@ window.voz.onEngines((engines) => {
   state.engines = engines;
   renderEngines();
   renderVoices();
+  maybeAutoSetup();
 });
 
 window.voz.onResources((resources) => {
@@ -2105,6 +2405,7 @@ async function init(): Promise<void> {
       pendingArgs = null;
     }
     setVoiceStatus('ready', 'Pronto');
+    maybeAutoSetup();
     startResourceTimer();
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && !busy) void updateResources();

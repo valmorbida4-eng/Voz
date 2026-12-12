@@ -38,6 +38,8 @@ export interface Config {
   dictateShortcut: string;
   /** Cola o texto ditado no app em uso quando o Voz não está em foco. */
   dictatePaste: boolean;
+  /** O assistente "Preparar motores" já foi aberto e fechado uma vez. */
+  setupSeen: boolean;
 }
 
 /**
@@ -157,6 +159,7 @@ export function defaultConfig(
     whisperDevice: 'cpu',
     dictateShortcut: 'Control+Alt+Space',
     dictatePaste: true,
+    setupSeen: false,
   };
 }
 
@@ -201,6 +204,8 @@ export function loadConfig(base: Config, raw: unknown): Config {
   if (dictateShortcut) cfg.dictateShortcut = dictateShortcut;
 
   if (typeof input.dictatePaste === 'boolean') cfg.dictatePaste = input.dictatePaste;
+
+  if (typeof input.setupSeen === 'boolean') cfg.setupSeen = input.setupSeen;
 
   return cfg;
 }

@@ -12,6 +12,9 @@ for (const name of ["appData", "userData", "documents"]) {
   app.setPath(name, target);
 }
 
+// O assistente "Preparar motores" não abre sozinho no smoke: é aberto pelo botão.
+fs.writeFileSync(path.join(directory, "userData", "config.json"), JSON.stringify({setupSeen: true}), "utf8");
+
 // `app.getAppPath()` aponta para a pasta do script (scripts/) quando o smoke é
 // chamado direto; o worker Python mora em python/voz_worker.py na raiz.
 app.getAppPath = () => path.join(__dirname, "..");
@@ -119,6 +122,19 @@ require("../build/main.js");
     }
     await execute("document.querySelector('#cv-close').click()");
     await waitFor("document.querySelector('#cv-browser').open === false");
+
+    // Assistente "Preparar motores": abre pelo botão, lista os 4 motores e fecha.
+    assert.equal(await execute("document.querySelector('#setup-dialog').open"), false);
+    await execute("document.querySelector('#open-setup').click()");
+    await waitFor("document.querySelector('#setup-dialog').open === true");
+    await waitFor("document.querySelectorAll('#setup-engines input[data-engine]').length === 4");
+    assert.deepEqual(
+      await execute("[...document.querySelectorAll('#setup-engines input[data-engine]')].map(i => i.dataset.engine)"),
+      ["chatterbox", "higgs", "qwen", "kokoro"],
+    );
+    await waitFor("document.querySelector('#setup-higgs-steps').children.length > 0");
+    await execute("document.querySelector('#setup-close').click()");
+    await waitFor("document.querySelector('#setup-dialog').open === false");
 
     // Contador, estimativa e limite de 10.000 caracteres.
     await execute(`(() => { const text = document.querySelector('#text');

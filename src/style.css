@@ -353,3 +353,9 @@ button:disabled { opacity: .45; cursor: default; }
 .cv-row .result-name { min-width: 0; }
 .cv-row button { padding: 6px 11px; font-size: 13px; }
 .rename-dialog { max-width: 420px; }
+
+/* --- Preparar motores ---------------------------------------------------- */
+.setup-engines .result-main { align-items: center; }
+.setup-higgs ol { margin: 0 0 8px; padding-left: 20px; }
+.setup-progress { display: block; width: 100%; margin-top: 12px; }
+.setup-log { max-height: 200px; overflow: auto; margin: 8px 0 0; padding: 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg, transparent); border: 1px solid var(--line); border-radius: 6px; }

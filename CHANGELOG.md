@@ -3,6 +3,16 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [0.6.0] - 2026-12-12
+
+### Adicionado
+- Assistente "Preparar motores" (abre na primeira execução e pelo botão "Instalar motores…" nas Configurações): mostra o estado de cada motor e instala o Kokoro, o Chatterbox e o Qwen3-TTS num ambiente Python próprio criado com o uv. Antes de cada download mostra nome, origem e tamanho e pede confirmação; exibe progresso e log, avisa se o numpy mudou de versão, testa cada motor e só então passa a usar o ambiente novo. O Higgs ganha os passos e os links para instalar à mão.
+- Instalação sem janela: `npm run setup -- --motores kokoro` (pergunta antes de cada download; `--sim` confirma tudo).
+- Modo servidor: `npm run servidor` serve a mesma interface no navegador, protegida por token (o link com o token aparece ao subir e vira cookie no primeiro acesso). Arquivos de referência vão por upload; o áudio gerado toca e baixa no navegador. Notebook `colab/Voz.ipynb` para rodar no Google Colab com túnel cloudflared.
+
+### Alterado
+- README: o Whisper já vem no instalador do Windows; compilar o whisper.cpp ficou só como alternativa.
+
 ## [0.5.0] - 2026-12-11
 
 ### Adicionado

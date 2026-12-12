@@ -21,7 +21,12 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--sim') yes = true;
-    else if (a === '--motores') list = argv[++i] ?? null;
+    else if (a === '--motores') {
+      const v = argv[i + 1];
+      if (!v || v.startsWith('--')) throw new Error('Informe --motores');
+      list = v;
+      i++;
+    }
     else if (a === '--pasta') {
       const v = argv[++i];
       if (!v) throw new Error('Informe o caminho depois de --pasta');
@@ -50,6 +55,26 @@ function formatBytes(bytes: number | null): string {
   return `${u === 0 ? v : v.toFixed(1)} ${units[u]}`;
 }
 
+export interface ConfirmIo {
+  yes: boolean;
+  /** Faz a pergunta; null quando a entrada foi fechada antes da resposta. */
+  question(text: string): Promise<string | null>;
+  print(line: string): void;
+}
+
+/** Confirma um download. Resposta vazia é "não"; entrada fechada cancela. */
+export async function askConfirm(item: DownloadItem, io: ConfirmIo): Promise<boolean> {
+  const text = `Baixar ${item.name} de ${item.origin} (${formatBytes(item.bytes)})?`;
+  if (io.yes) {
+    io.print(`${text} [s/N] s (--sim)`);
+    return true;
+  }
+  const answer = await io.question(`${text} [s/N] `);
+  if (answer === null) throw new Error('Instalação cancelada.');
+  const a = answer.trim().toLowerCase();
+  return a === 's' || a === 'sim';
+}
+
 async function main(): Promise<number> {
   let args: SetupArgs;
   try {
@@ -61,30 +86,51 @@ async function main(): Promise<number> {
   }
 
   const ac = new AbortController();
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   process.on('SIGINT', () => {
     console.error('\nCancelando…');
     ac.abort();
   });
 
-  const ask = (q: string) => new Promise<string>((resolve) => rl.question(q, resolve));
+  // Com --sim não há pergunta, então não se abre a entrada.
+  let rl: readline.Interface | null = null;
+  let pending: ((v: string | null) => void) | null = null;
+  if (!args.yes) {
+    rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.on('SIGINT', () => {
+      ac.abort();
+      pending?.(null);
+      pending = null;
+    });
+    rl.on('close', () => {
+      // Entrada fechada (EOF ou Ctrl+D) com pergunta pendente = cancelar.
+      pending?.(null);
+      pending = null;
+    });
+  }
+  const rlRef = rl;
+  const io: ConfirmIo = {
+    yes: args.yes,
+    print: (line) => console.log(line),
+    question: (text) =>
+      new Promise<string | null>((resolve) => {
+        if (!rlRef) return resolve(null);
+        pending = resolve;
+        rlRef.question(text, (a) => {
+          pending = null;
+          resolve(a);
+        });
+      }),
+  };
+
   try {
     const result = await installEngines(args.engines, args.root, {
       signal: ac.signal,
       log: (line) => console.log(line),
       progress: (p) => {
         const pct = p.total ? ` ${Math.floor((p.done / p.total) * 100)}%` : '';
-        process.stdout.write(`\r${p.step}${pct}   `);
+        if (process.stdout.isTTY) process.stdout.write(`\r${p.step}${pct}   `);
       },
-      confirm: async (item: DownloadItem) => {
-        const text = `Baixar ${item.name} de ${item.origin} (${formatBytes(item.bytes)})?`;
-        if (args.yes) {
-          console.log(`${text} [s/N] s (--sim)`);
-          return true;
-        }
-        const answer = (await ask(`${text} [s/N] `)).trim().toLowerCase();
-        return answer === 's' || answer === 'sim';
-      },
+      confirm: (item: DownloadItem) => askConfirm(item, io),
     });
     console.log('');
     let ok = true;
@@ -102,10 +148,12 @@ async function main(): Promise<number> {
     console.error(`\n${(err as Error).message}`);
     return 1;
   } finally {
-    rl.close();
+    rlRef?.close();
   }
 }
 
 if (require.main === module) {
-  void main().then((code) => process.exit(code));
+  void main().then((code) => {
+    process.exitCode = code;
+  });
 }

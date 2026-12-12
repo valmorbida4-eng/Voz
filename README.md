@@ -34,9 +34,9 @@ dependências npm de produção.
   `C:\higgs\vozes`. Tudo pode ser ajustado nas Configurações.
 - **Linux:** compile o HiggsTTS.cpp e aponte o `higgs_cli`, o modelo e o
   tokenizador nas Configurações (os campos começam vazios).
-- **Whisper (Transcrever):** o instalador do Windows já traz o `whisper-cli`;
-  falta só um modelo `ggml-*.bin`. No Linux é preciso compilar o whisper.cpp;
-  veja [Transcrever](#transcrever-fala--texto).
+- **Whisper (Transcrever):** o instalador do Windows já traz o `whisper-cli`, o
+  `whisper-server` e o modelo; não há nada para baixar. No Linux é preciso
+  compilar o whisper.cpp; veja [Transcrever](#transcrever-fala--texto).
 
 ## Instalar e usar
 
@@ -98,7 +98,7 @@ tamanho de cada item.
 **Pelo app:** abra **Preparar motores**, escolha os motores e confirme cada
 download. Ao fim, o teste do motor passa e o Python do ambiente é configurado.
 
-**Sem janela (terminal, por exemplo num servidor):**
+**Sem janela (terminal):**
 
 ```bash
 npm run build
@@ -111,8 +111,8 @@ node build/setup-cli.js --motores kokoro,qwen [--sim] [--pasta <dir>]
   resposta vazia é "não".
 - `--pasta`: onde ficam o uv e o ambiente (padrão `~/.voz`).
 - Ctrl+C cancela e encerra os processos filhos.
-- Ao fim, o comando mostra o caminho do Python do ambiente: configure-o na Voz
-  (ou no modo servidor). Sai com código 0 se todos os motores passaram no
+- Ao fim, o comando mostra o caminho do Python do ambiente: configure-o na Voz.
+  Sai com código 0 se todos os motores passaram no
   teste; senão, com 1.
 
 ## Transcrever (fala → texto)
@@ -124,31 +124,24 @@ entre transcrições — e o áudio nunca sai da máquina.
 
 ### Requisitos
 
-- **`whisper-cli`.** O instalador do Windows já traz o `whisper-cli` (desde a
-  v0.4.2); não há nada para compilar. No Windows o caminho padrão fica na
-  pasta de recursos do app. Só no **Linux** é preciso compilar o
-  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) com Vulkan e apontar o
-  executável nas Configurações (o campo começa vazio). Para compilar:
+- **Windows:** o instalador já traz o `whisper-cli`, o `whisper-server` (CPU) e
+  o modelo `ggml-large-v3-turbo-q5_0.bin` (desde a v0.4.2). Nada a compilar nem
+  a baixar; a aba já vem configurada.
+- **Linux, ou para trocar de modelo/usar a GPU (alternativa):** compile o
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) com Vulkan, baixe um
+  modelo `ggml-*.bin` e aponte os dois na seção **Transcrição** das
+  Configurações (no Linux os campos começam vazios):
 
   ```bash
   git clone https://github.com/ggml-org/whisper.cpp
   cd whisper.cpp
   cmake -B build-vk -DGGML_VULKAN=ON
   cmake --build build-vk --config Release --target whisper-cli
+  ./models/download-ggml-model.sh large-v3-turbo
   ```
 
-  O executável sai em `build-vk/bin/whisper-cli`.
-- **Modelo `ggml-*.bin`.** O padrão é o `ggml-large-v3-turbo.bin` (~1,6 GB) em
-  `C:\models\whisper\`. Baixe com o script do próprio projeto:
-
-  ```powershell
-  cd C:\whisper\whisper.cpp
-  .\models\download-ggml-model.cmd large-v3-turbo
-  move models\ggml-large-v3-turbo.bin C:\models\whisper\
-  ```
-
-  O executável e o modelo ficam na seção **Transcrição** das Configurações; a
-  aba fica desabilitada com a razão quando algum não existe.
+  O executável sai em `build-vk/bin/whisper-cli` e o modelo em `models/`. A aba
+  fica desabilitada com a razão quando o executável ou o modelo não existe.
 - **ffmpeg (opcional).** WAV, MP3, FLAC e OGG vão direto ao `whisper-cli`.
   M4A, MP4, OPUS, WEBM e AAC só entram com o `ffmpeg` no PATH, que converte
   para WAV 16 kHz mono num arquivo temporário. Sem ele, o arquivo mostra

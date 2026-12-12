@@ -45,11 +45,11 @@ test('dois motores geram um item pip por motor', () => {
 });
 
 test('receitas do catálogo', () => {
-  assert.deepStrictEqual(RECIPES.chatterbox.pip, ['chatterbox-tts']);
+  assert.deepStrictEqual(RECIPES.chatterbox.pip, ['chatterbox-tts', 'soundfile']);
   assert.strictEqual(RECIPES.chatterbox.hfRepo, 'ResembleAI/chatterbox');
-  assert.deepStrictEqual(RECIPES.qwen.pip, ['qwen-tts']);
+  assert.deepStrictEqual(RECIPES.qwen.pip, ['qwen-tts', 'soundfile']);
   assert.strictEqual(RECIPES.qwen.hfRepo, 'Qwen/Qwen3-TTS-12Hz-0.6B-Base');
-  assert.deepStrictEqual(RECIPES.kokoro.pip, ['kokoro', 'espeakng-loader']);
+  assert.deepStrictEqual(RECIPES.kokoro.pip, ['kokoro', 'espeakng-loader', 'soundfile']);
   assert.deepStrictEqual(RECIPES.kokoro.pipArgs, ['--only-binary', 'spacy,thinc']);
   assert.strictEqual(RECIPES.kokoro.hfRepo, 'hexgrad/Kokoro-82M');
 });

@@ -76,7 +76,7 @@ test('ordem dos comandos para kokoro', async () => {
     'download:' + UV_ZIP,
     'venv',
     'numpy',
-    'pip:--only-binary spacy,thinc kokoro espeakng-loader',
+    'pip:--only-binary spacy,thinc kokoro espeakng-loader soundfile',
     'numpy',
     'snapshot',
     'worker:load',

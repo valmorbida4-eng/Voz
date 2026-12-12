@@ -17,7 +17,7 @@ export interface EngineRecipe {
 export const RECIPES: Record<PyEngine, EngineRecipe> = {
   chatterbox: {
     id: 'chatterbox',
-    pip: ['chatterbox-tts'],
+    pip: ['chatterbox-tts', 'soundfile'],
     pipArgs: [],
     hfRepo: 'ResembleAI/chatterbox',
     // torch (~2,5 GB com CUDA) + dependências do chatterbox: estimativa.
@@ -25,7 +25,7 @@ export const RECIPES: Record<PyEngine, EngineRecipe> = {
   },
   qwen: {
     id: 'qwen',
-    pip: ['qwen-tts'],
+    pip: ['qwen-tts', 'soundfile'],
     pipArgs: [],
     hfRepo: 'Qwen/Qwen3-TTS-12Hz-0.6B-Base',
     // torch (~2,5 GB com CUDA) + transformers e afins: estimativa.
@@ -33,7 +33,7 @@ export const RECIPES: Record<PyEngine, EngineRecipe> = {
   },
   kokoro: {
     id: 'kokoro',
-    pip: ['kokoro', 'espeakng-loader'],
+    pip: ['kokoro', 'espeakng-loader', 'soundfile'],
     pipArgs: ['--only-binary', 'spacy,thinc'],
     hfRepo: 'hexgrad/Kokoro-82M',
     // torch (~2,5 GB com CUDA) + spacy e afins: estimativa.

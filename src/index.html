@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; media-src blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Voz</title>
   <link rel="stylesheet" href="style.css">
@@ -89,7 +89,7 @@
   </section>
 
   <section id="panel-transcrever" class="panel" role="tabpanel" aria-labelledby="tab-transcrever" tabindex="0" hidden>
-    <section class="block" aria-labelledby="h-ditado">
+    <section class="block" aria-labelledby="h-ditado" data-desktop-only>
       <h2 id="h-ditado"><span class="step">1</span>Ditado</h2>
       <div class="row">
         <button id="dictate-toggle" class="primary big" type="button" aria-pressed="false">● Gravar</button>
@@ -183,12 +183,12 @@
       <div class="field">
         <label for="cfg-whisper-model">Modelo do Whisper (.bin)</label>
         <div class="field-row"><input id="cfg-whisper-model" spellcheck="false" readonly><button id="pick-whisper-model" type="button">Selecionar</button></div>
-        <p class="muted field-help">Baixe um modelo <code>ggml-*.bin</code> (ex.: <code>ggml-large-v3-turbo.bin</code>): <button id="download-whisper-model" class="link-button" type="button">modelos no Hugging Face</button></p>
+        <p class="muted field-help" data-desktop-only>Baixe um modelo <code>ggml-*.bin</code> (ex.: <code>ggml-large-v3-turbo.bin</code>): <button id="download-whisper-model" class="link-button" type="button">modelos no Hugging Face</button></p>
       </div>
       <div class="field">
         <label for="cfg-whisper-server">Servidor do Whisper (whisper-server)</label>
         <div class="field-row"><input id="cfg-whisper-server" spellcheck="false" readonly><button id="pick-whisper-server" type="button">Selecionar</button></div>
-        <p class="muted field-help">O <code>whisper-server.exe</code> vem no pacote do whisper.cpp: <button id="download-whisper-server" class="link-button" type="button">releases do whisper.cpp no GitHub</button></p>
+        <p class="muted field-help" data-desktop-only>O <code>whisper-server.exe</code> vem no pacote do whisper.cpp: <button id="download-whisper-server" class="link-button" type="button">releases do whisper.cpp no GitHub</button></p>
         <p id="whisper-missing" class="warning-text" role="alert" hidden></p>
       </div>
       <div class="field">
@@ -198,17 +198,17 @@
           <option value="cpu">CPU</option>
         </select>
       </div>
-      <div class="field">
+      <div class="field" data-desktop-only>
         <label for="dictate-shortcut">Atalho do ditado</label>
         <input id="dictate-shortcut" spellcheck="false" autocomplete="off" placeholder="Control+Alt+Space">
         <span id="dictate-shortcut-note" class="muted" hidden></span>
       </div>
-      <label class="check"><input id="dictate-paste" type="checkbox">Colar no app em uso</label>
-      <h3 class="subsection">Atualizações</h3>
-      <p><span id="update-badge" class="pill" hidden>Nova versão disponível</span></p>
-      <label class="check"><input id="update-check" type="checkbox">Verificar ao abrir e uma vez por dia</label>
-      <p id="update-status" class="muted">Nenhuma verificação nesta sessão.</p>
-      <div class="actions">
+      <label class="check" data-desktop-only><input id="dictate-paste" type="checkbox">Colar no app em uso</label>
+      <h3 class="subsection" data-desktop-only>Atualizações</h3>
+      <p data-desktop-only><span id="update-badge" class="pill" hidden>Nova versão disponível</span></p>
+      <label class="check" data-desktop-only><input id="update-check" type="checkbox">Verificar ao abrir e uma vez por dia</label>
+      <p id="update-status" class="muted" data-desktop-only>Nenhuma verificação nesta sessão.</p>
+      <div class="actions" data-desktop-only>
         <button id="check-update" type="button">Verificar agora</button>
         <button id="apply-update" class="primary" type="button" disabled>Baixar e instalar</button>
         <button id="release-site" type="button">Abrir releases no GitHub</button>
@@ -279,6 +279,8 @@
     </div>
 </dialog>
 
+<!-- Ponte do navegador: só age sem window.voz (no Electron o preload já o define). -->
+<script src="web-bridge.js" defer></script>
 <script src="wav16.js" defer></script>
 <script src="cvaudio.js" defer></script>
 <script src="renderer.js" defer></script>

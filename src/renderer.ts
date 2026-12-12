@@ -170,6 +170,8 @@ interface VozApi {
   onUpdate(listener: (update: UpdateInfo) => void): void;
   onArgs(listener: (payload: { engines: string[] | null; warnings: string[]; announcement?: string | null }) => void): void;
   onSetup(listener: (event: SetupEvent) => void): void;
+  /** `true` na ponte do navegador (modo servidor). */
+  isServer?: boolean;
 }
 
 /** Item de download do assistente (espelha `DownloadItem` do main). */
@@ -739,7 +741,7 @@ function renderResults(): void {
 
       const save = document.createElement('button');
       save.type = 'button';
-      save.textContent = 'Salvar como…';
+      save.textContent = isServer() ? 'Baixar' : 'Salvar como…';
       save.addEventListener('click', () => {
         void saveWav(result.out, result.name);
       });
@@ -747,6 +749,7 @@ function renderResults(): void {
       const reveal = document.createElement('button');
       reveal.type = 'button';
       reveal.textContent = 'Mostrar na pasta';
+      reveal.hidden = isServer();
       reveal.addEventListener('click', () => {
         void revealResult(result.out);
       });
@@ -937,6 +940,7 @@ function renderTranscripts(): void {
       const reveal = document.createElement('button');
       reveal.type = 'button';
       reveal.textContent = 'Abrir pasta';
+      reveal.hidden = isServer();
       reveal.addEventListener('click', () => openTranscriptFolder(item));
       actions.append(copy, reveal);
       row.append(actions);
@@ -2390,7 +2394,19 @@ window.voz.onArgs((payload) => {
   applyArgsPayload(payload);
 });
 
+/** No navegador (modo servidor) some o que só existe no desktop. */
+function isServer(): boolean {
+  return window.voz.isServer === true;
+}
+
+function hideDesktopOnly(): void {
+  if (!isServer()) return;
+  for (const el of document.querySelectorAll<HTMLElement>('[data-desktop-only]')) el.hidden = true;
+  field('update-top').hidden = true;
+}
+
 async function init(): Promise<void> {
+  hideDesktopOnly();
   wire();
   renderQueue();
   renderResults();

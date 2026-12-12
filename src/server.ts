@@ -8,6 +8,8 @@ import { loadToken, tokenMatches } from './token';
 
 const UNAVAILABLE = 'Indisponível no modo servidor.';
 const MAX_BODY = 1024 * 1024;
+const MAX_UPLOAD = 50 * 1024 * 1024;
+const UPLOAD_TOO_BIG = 'Arquivo grande demais (máximo 50 MB).';
 const COOKIE = 'voz_token';
 const COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 const MAX_SSE_CLIENTS = 8;
@@ -130,7 +132,10 @@ export async function startServer(opts: ServerOptions): Promise<{
   const log = opts.log ?? ((line: string) => console.log(line));
   const documents = path.join(opts.dataDir, 'saidas');
   fs.mkdirSync(documents, { recursive: true });
+  const uploads = path.join(opts.dataDir, 'uploads');
   const clients = new Set<http.ServerResponse>();
+  /** Caminho enviado pela ponte para o `choose-file` em curso (lido em seguida pelo núcleo). */
+  let pendingPick: string | null = null;
 
   function send(channel: string, payload: unknown): void {
     const frame = `event: ${channel}\ndata: ${JSON.stringify(payload ?? null)}\n\n`;
@@ -146,7 +151,11 @@ export async function startServer(opts: ServerOptions): Promise<{
     documentsDir: () => documents,
     appRoot: () => path.join(__dirname, '..'),
     send,
-    chooseFile: async () => unavailable(),
+    chooseFile: async () => {
+      const picked = pendingPick;
+      pendingPick = null;
+      return picked ?? unavailable();
+    },
     reveal: () => unavailable(),
     openFolder: () => unavailable(),
   };
@@ -154,7 +163,14 @@ export async function startServer(opts: ServerOptions): Promise<{
   if (!core.config().python && fs.existsSync(venvPython(opts.dataDir))) {
     core.updateConfig({ python: venvPython(opts.dataDir) });
   }
-  const desktop = Object.fromEntries(DESKTOP_ONLY_CHANNELS.map((channel) => [channel, unavailable]));
+  const desktop: Record<string, (input: Input) => unknown> = Object.fromEntries(
+    DESKTOP_ONLY_CHANNELS.map((channel) => [channel, unavailable]),
+  );
+  // No navegador a pasta de saída é fixa: `<dataDir>/saidas`.
+  desktop['choose-out-dir'] = () => {
+    core.updateConfig({ outDir: documents });
+    return documents;
+  };
   const handlers = mergeHandlers(core.handlers, desktop);
   core.ensureProbe();
 
@@ -188,6 +204,118 @@ export async function startServer(opts: ServerOptions): Promise<{
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     });
+    fs.createReadStream(file).pipe(res);
+  }
+
+  /** Mesma origem (quando o navegador manda `Origin`). Ver nota sobre o Host abaixo. */
+  function sameOrigin(req: http.IncomingMessage): boolean {
+    const origin = req.headers.origin;
+    if (origin === undefined) return true;
+    try {
+      const originHost = new URL(origin).host;
+      return !!originHost && originHost === req.headers.host;
+    } catch {
+      return false;
+    }
+  }
+
+  function tooBig(req: http.IncomingMessage, res: http.ServerResponse, msg: string): void {
+    res.setHeader('connection', 'close');
+    json(res, 413, { ok: false, message: msg });
+    res.on('finish', () => req.destroy());
+  }
+
+  /** `POST /api/upload`: corpo binário, nome em `x-voz-name`; grava em `<dataDir>/uploads`. */
+  async function handleUpload(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/octet-stream') {
+      json(res, 415, { ok: false, message: 'Use content-type application/octet-stream.' });
+      return;
+    }
+    let raw = '';
+    try {
+      raw = decodeURIComponent(String(req.headers['x-voz-name'] ?? ''));
+    } catch {
+      raw = '';
+    }
+    // Só o nome: sem pastas (nem `/` nem `\`), sem `..`, sem caracteres de controle.
+    const name = (raw.split(/[\\/]/).pop() ?? '').replace(/[\x00-\x1f<>:"|?*]/g, '_').trim();
+    if (!name || /^\.+$/.test(name)) {
+      json(res, 400, { ok: false, message: 'Nome de arquivo inválido.' });
+      return;
+    }
+    if (Number(req.headers['content-length'] ?? 0) > MAX_UPLOAD) {
+      tooBig(req, res, UPLOAD_TOO_BIG);
+      return;
+    }
+    fs.mkdirSync(uploads, { recursive: true });
+    const ext = path.extname(name);
+    const base = name.slice(0, name.length - ext.length);
+    let file = path.join(uploads, name);
+    for (let n = 2; fs.existsSync(file); n++) file = path.join(uploads, `${base}-${n}${ext}`);
+    const part = file + '.parte';
+    const ok = await new Promise<boolean>((resolve, reject) => {
+      const out = fs.createWriteStream(part);
+      let size = 0;
+      let failed = false;
+      req.on('data', (chunk: Buffer) => {
+        if (failed) return;
+        size += chunk.length;
+        if (size > MAX_UPLOAD) {
+          failed = true;
+          req.pause();
+          out.destroy();
+          resolve(false);
+          return;
+        }
+        out.write(chunk);
+      });
+      req.on('end', () => {
+        if (!failed) out.end(() => resolve(true));
+      });
+      req.on('error', (err) => {
+        out.destroy();
+        reject(err);
+      });
+    }).catch((err) => {
+      fs.rmSync(part, { force: true });
+      throw err;
+    });
+    if (!ok) {
+      fs.rmSync(part, { force: true });
+      tooBig(req, res, UPLOAD_TOO_BIG);
+      return;
+    }
+    fs.renameSync(part, file);
+    json(res, 200, { ok: true, data: file });
+  }
+
+  /** `GET /api/file?path=…`: WAV dentro das pastas permitidas; `download=1` baixa. */
+  function handleFile(url: URL, res: http.ServerResponse): void {
+    let file: string;
+    try {
+      file = core.allowedPath(url.searchParams.get('path') ?? '');
+      if (path.extname(file).toLowerCase() !== '.wav') throw new Error('Apenas arquivos WAV.');
+    } catch (err) {
+      json(res, 403, { ok: false, message: message(err) });
+      return;
+    }
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      json(res, 404, { ok: false, message: 'Arquivo não encontrado.' });
+      return;
+    }
+    const headers: http.OutgoingHttpHeaders = {
+      'content-type': MIME['.wav'],
+      'content-length': fs.statSync(file).size,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    };
+    if (url.searchParams.get('download')) {
+      const name = path.basename(file);
+      headers['content-disposition'] =
+        `attachment; filename="${name.replace(/[^A-Za-z0-9._-]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+    }
+    res.writeHead(200, headers);
     fs.createReadStream(file).pipe(res);
   }
 
@@ -234,6 +362,24 @@ export async function startServer(opts: ServerOptions): Promise<{
       return;
     }
 
+    if (url.pathname === '/api/file' && req.method === 'GET') {
+      handleFile(url, res);
+      return;
+    }
+
+    if (url.pathname === '/api/upload') {
+      if (req.method !== 'POST') {
+        json(res, 405, { ok: false, message: 'Use POST.' });
+        return;
+      }
+      if (!sameOrigin(req)) {
+        json(res, 403, { ok: false, message: 'Origem não permitida.' });
+        return;
+      }
+      await handleUpload(req, res);
+      return;
+    }
+
     if (url.pathname.startsWith('/api/')) {
       const channel = url.pathname.slice('/api/'.length);
       if (req.method !== 'POST') {
@@ -247,18 +393,9 @@ export async function startServer(opts: ServerOptions): Promise<{
       // Sem checagem do cabeçalho Host de propósito: no Colab o servidor fica em
       // 127.0.0.1 atrás do túnel (cloudflared) e o Host chega como o domínio do
       // túnel. Token + Origin bastam contra CSRF.
-      const origin = req.headers.origin;
-      if (origin !== undefined) {
-        let originHost = '';
-        try {
-          originHost = new URL(origin).host;
-        } catch {
-          /* Origin inválida: recusa abaixo */
-        }
-        if (!originHost || originHost !== req.headers.host) {
-          json(res, 403, { ok: false, message: 'Origem não permitida.' });
-          return;
-        }
+      if (!sameOrigin(req)) {
+        json(res, 403, { ok: false, message: 'Origem não permitida.' });
+        return;
       }
       const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
       if (type !== 'application/json') {
@@ -272,19 +409,26 @@ export async function startServer(opts: ServerOptions): Promise<{
         input = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Input) : {};
       } catch (err) {
         if (err instanceof HttpError) {
-          res.setHeader('connection', 'close');
-          json(res, err.status, { ok: false, message: err.message });
-          res.on('finish', () => req.destroy());
+          tooBig(req, res, err.message);
         } else {
           json(res, 400, { ok: false, message: message(err) });
         }
         return;
       }
       try {
+        if (channel === 'choose-file') {
+          // A ponte envia o arquivo antes (`/api/upload`) e manda o caminho aqui.
+          const uploaded = path.resolve(String(input.uploaded ?? ''));
+          const inside = uploaded.startsWith(path.resolve(uploads) + path.sep);
+          if (!input.uploaded || !inside || !fs.existsSync(uploaded)) throw new Error('Envie o arquivo pelo navegador.');
+          pendingPick = uploaded;
+        }
         const data = await handlers[channel](input);
         json(res, 200, { ok: true, data: data ?? null });
       } catch (err) {
         json(res, 200, { ok: false, message: message(err) });
+      } finally {
+        pendingPick = null;
       }
       return;
     }

@@ -196,3 +196,96 @@ test('SSE: no máximo 8 conexões', async () => {
 test('o log nunca contém o token', () => {
   assert.ok(!logs.some((line) => line.includes(TOKEN)));
 });
+
+function upload(s: any, name: string, body: Buffer, extra: any = {}): Promise<any> {
+  return request('POST', s.url + 'api/upload', {
+    cookie: AUTH.cookie,
+    'content-type': 'application/octet-stream',
+    'x-voz-name': encodeURIComponent(name),
+    ...extra,
+  }, body as any);
+}
+
+test('upload: nome com ../ vira só o nome, dentro de uploads', async () => {
+  const s = await boot();
+  const r = await upload(s, '../x.wav', Buffer.from('RIFF'));
+  assert.equal(r.status, 200);
+  const body = JSON.parse(r.text);
+  assert.equal(body.ok, true);
+  assert.equal(body.data, path.join(dataDir, 'uploads', 'x.wav'));
+  assert.equal(fs.readFileSync(body.data, 'utf8'), 'RIFF');
+  const win = await upload(s, '..\\..\\y.wav', Buffer.from('a'));
+  assert.equal(JSON.parse(win.text).data, path.join(dataDir, 'uploads', 'y.wav'));
+  const bad = await upload(s, '..', Buffer.from('a'));
+  assert.equal(bad.status, 400);
+  const plain = await upload(s, 'z.wav', Buffer.from('a'), { 'content-type': 'application/json' });
+  assert.equal(plain.status, 415);
+  const cross = await upload(s, 'z.wav', Buffer.from('a'), { host: '127.0.0.1:8790', origin: 'http://evil:1' });
+  assert.equal(cross.status, 403);
+  const anon = await request('POST', s.url + 'api/upload', { 'content-type': 'application/octet-stream' }, 'a');
+  assert.equal(anon.status, 401);
+});
+
+test('upload de 51 MB: 413 com mensagem clara', async () => {
+  const s = await boot();
+  const size = 51 * 1024 * 1024;
+  const r = await new Promise<any>((resolve, reject) => {
+    const req = http.request(s.url + 'api/upload', {
+      method: 'POST',
+      headers: {
+        cookie: AUTH.cookie,
+        'content-type': 'application/octet-stream',
+        'x-voz-name': 'grande.wav',
+        'content-length': String(size),
+      },
+    }, (res: any) => {
+      let text = '';
+      res.on('data', (c: Buffer) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode, text }));
+    });
+    req.on('error', reject);
+    req.write(Buffer.alloc(1024));
+  });
+  assert.equal(r.status, 413);
+  assert.match(JSON.parse(r.text).message, /50 MB/);
+  assert.equal(fs.existsSync(path.join(dataDir, 'uploads', 'grande.wav')), false);
+});
+
+test('choose-file com arquivo enviado grava o caminho; fora de uploads recusa', async () => {
+  const s = await boot();
+  const up = JSON.parse((await upload(s, 'voz.wav', Buffer.from('RIFF'))).text).data;
+  const r = await request('POST', s.url + 'api/choose-file', AUTH, JSON.stringify({ kind: 'wav', target: 'voiceOutro', uploaded: up }));
+  assert.deepEqual(JSON.parse(r.text), { ok: true, data: up });
+  const out = await request('POST', s.url + 'api/choose-file', AUTH, JSON.stringify({ kind: 'wav', target: 'voiceOutro', uploaded: path.join(dataDir, 'config.json') }));
+  assert.equal(JSON.parse(out.text).ok, false);
+  const dir = JSON.parse((await request('POST', s.url + 'api/choose-out-dir', AUTH, '{}')).text);
+  assert.deepEqual(dir, { ok: true, data: path.join(dataDir, 'saidas') });
+});
+
+test('GET /api/file: só caminhos permitidos, WAV com content-type certo', async () => {
+  const s = await boot();
+  await request('POST', s.url + 'api/choose-out-dir', AUTH, '{}');
+  const wav = path.join(dataDir, 'saidas', 'frase.wav');
+  fs.writeFileSync(wav, 'RIFFdados');
+  const h = { cookie: AUTH.cookie };
+  const ok = await request('GET', s.url + 'api/file?path=' + encodeURIComponent(wav), h);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers['content-type'], 'audio/wav');
+  assert.equal(ok.text, 'RIFFdados');
+  const dl = await request('GET', s.url + 'api/file?download=1&path=' + encodeURIComponent(wav), h);
+  assert.match(dl.headers['content-disposition'], /attachment/);
+  const outside = await request('GET', s.url + 'api/file?path=' + encodeURIComponent(path.join(dataDir, 'config.json')), h);
+  assert.equal(outside.status, 403);
+  assert.equal((await request('GET', s.url + 'api/file?path=' + encodeURIComponent(wav))).status, 401);
+});
+
+test('index.html: todo script/css/img referenciado responde 200', async () => {
+  const s = await boot();
+  const h = { cookie: AUTH.cookie };
+  const index = await request('GET', s.url, h);
+  const refs = [...index.text.matchAll(/(?:src|href)="([^"#:]+)"/g)].map((m) => m[1]);
+  assert.ok(refs.includes('web-bridge.js'));
+  assert.ok(refs.indexOf('web-bridge.js') < refs.indexOf('renderer.js'));
+  for (const ref of refs) assert.equal((await request('GET', s.url + ref, h)).status, 200, ref);
+  assert.match(index.text, /connect-src 'self'/);
+});

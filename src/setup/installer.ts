@@ -26,6 +26,8 @@ export interface InstallDeps {
   download: typeof downloadFile;
   /** Cria o worker de teste para o Python do venv. */
   worker?: (python: string) => TestWorker;
+  /** Caminho de `voz_worker.py` (no app instalado fica em resources/python). */
+  scriptPath?: string;
   hfBytes?: (repo: string, signal?: AbortSignal) => Promise<number | null>;
   platform?: NodeJS.Platform;
   arch?: string;
@@ -42,12 +44,18 @@ export interface InstallResult {
 const CANCELLED = 'Instalação cancelada.';
 const TEST_PHRASE = 'Olá, tudo bem?';
 
-function defaultWorker(python: string): TestWorker {
-  // Carregado sob demanda: o installer não depende do worker nos testes.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { PyWorker } = require('../py_worker') as typeof import('../py_worker');
-  const script = path.join(__dirname, '..', '..', 'python', 'voz_worker.py');
-  return new PyWorker({ python, script, idleMs: 0 });
+/** Script do worker de teste: o recebido do chamador; o do checkout só como último recurso. */
+export function workerScriptPath(deps: Pick<InstallDeps, 'scriptPath'>): string {
+  return deps.scriptPath ?? path.join(__dirname, '..', '..', 'python', 'voz_worker.py');
+}
+
+function defaultWorker(script: string): (python: string) => TestWorker {
+  return (python) => {
+    // Carregado sob demanda: o installer não depende do worker nos testes.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { PyWorker } = require('../py_worker') as typeof import('../py_worker');
+    return new PyWorker({ python, script, idleMs: 0 });
+  };
 }
 
 function findFile(dir: string, name: string): string | null {
@@ -74,7 +82,7 @@ export async function installEngines(
   const win = platform === 'win32';
   const p = win ? path.win32 : path.posix;
   const hfBytes = deps.hfBytes ?? ((repo: string, s?: AbortSignal) => hfRepoBytes(repo, s));
-  const makeWorker = deps.worker ?? defaultWorker;
+  const makeWorker = deps.worker ?? defaultWorker(workerScriptPath(deps));
   const { signal } = hooks;
 
   const uvDir = p.join(root, 'uv');

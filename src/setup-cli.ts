@@ -7,6 +7,7 @@ import * as readline from 'readline';
 import { RECIPES, type PyEngine } from './setup/catalog';
 import { installEngines } from './setup/installer';
 import type { DownloadItem } from './setup/plan';
+import { downloadFile, runProcess } from './setup/uv';
 
 export interface SetupArgs {
   engines: PyEngine[];
@@ -131,6 +132,10 @@ async function main(): Promise<number> {
         if (process.stdout.isTTY) process.stdout.write(`\r${p.step}${pct}   `);
       },
       confirm: (item: DownloadItem) => askConfirm(item, io),
+    }, {
+      run: runProcess,
+      download: downloadFile,
+      scriptPath: path.join(__dirname, '..', 'python', 'voz_worker.py'),
     });
     console.log('');
     let ok = true;

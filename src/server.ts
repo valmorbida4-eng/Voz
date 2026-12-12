@@ -283,9 +283,17 @@ export async function startServer(opts: ServerOptions): Promise<{
       });
     });
     aborted.catch(() => undefined);
+    const out = fs.createWriteStream(part, { flags: 'wx' });
     try {
-      await Promise.race([streamPromises.pipeline(req, counter, fs.createWriteStream(part, { flags: 'wx' })), aborted]);
+      await Promise.race([streamPromises.pipeline(req, counter, out), aborted]);
     } catch (err) {
+      // Fecha o arquivo antes de apagar: no Windows um handle aberto impede o rm.
+      if (!out.closed) {
+        await new Promise<void>((resolve) => {
+          out.once('close', () => resolve());
+          out.destroy();
+        });
+      }
       fs.rmSync(part, { force: true });
       if (err instanceof HttpError) tooBig(req, res, err.message);
       else if (!res.destroyed) {
@@ -312,6 +320,8 @@ export async function startServer(opts: ServerOptions): Promise<{
       fs.renameSync(part, file);
     } catch (err) {
       fs.rmSync(part, { force: true });
+      // Libera o nome reservado: o placeholder de 0 bytes não deve sobrar.
+      if (file) fs.rmSync(file, { force: true });
       json(res, 500, { ok: false, message: message(err) });
       return;
     }

@@ -118,8 +118,9 @@ node build/setup-cli.js --motores kokoro,qwen [--sim] [--pasta <dir>]
 ## Transcrever (fala → texto)
 
 A aba **Transcrever** converte arquivos de áudio em `.txt` (e `.srt`) com o
-`whisper-cli` do [whisper.cpp](https://github.com/ggml-org/whisper.cpp), na GPU
-por Vulkan. O processo nasce e morre **por arquivo** — nada de VRAM fica preso
+`whisper-cli` do [whisper.cpp](https://github.com/ggml-org/whisper.cpp). O
+pacote do Windows traz a versão para CPU; para usar a GPU (Vulkan), compile o
+whisper.cpp como descrito abaixo. O processo nasce e morre **por arquivo** — nada de VRAM fica preso
 entre transcrições — e o áudio nunca sai da máquina.
 
 ### Requisitos
@@ -293,6 +294,10 @@ clona o repositório, instala o Node 22 e o Kokoro, sobe o servidor e abre um
 túnel `cloudflared`; a última célula imprime o link `.../?token=...`. Sem GPU,
 os motores Python rodam em CPU e o Higgs aparece como indisponível, com a razão.
 O ambiente do Colab é temporário: ao fechar a sessão, os dados somem.
+
+> **Atenção ao túnel:** não reescreva o cabeçalho `Host` (por exemplo com
+> `cloudflared --http-host-header`). O servidor confere o `Host` contra a
+> origem da requisição e, com ele reescrito, todo `POST` responde 403.
 
 ## Atualizações
 

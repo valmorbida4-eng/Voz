@@ -1175,6 +1175,7 @@ export function createCore(host: Host) {
         {
           run: runProcess,
           download: downloadFile,
+          scriptPath: workerScript(),
           worker: (python) => new PyWorker({ python, script: workerScript(), idleMs: 0 }),
         },
       );

@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 
-const { installEngines } = require('../build/setup/installer');
+const { installEngines, workerScriptPath } = require('../build/setup/installer');
 const { uvAssetUrl, downloadFile, hfRepoBytes, killTree } = require('../build/setup/uv');
 
 const BASE = fs.mkdtempSync(path.join(os.tmpdir(), 'voz-inst-'));
@@ -220,4 +220,9 @@ test('hfRepoBytes repassa signal com timeout', async () => {
   let got: any;
   await hfRepoBytes('a/b', new AbortController().signal, async (_u: string, init: any) => { got = init; return { ok: false }; });
   assert.ok(got.signal instanceof AbortSignal);
+});
+
+test('worker de teste usa o script recebido, não o __dirname', () => {
+  const script = path.join(BASE, 'resources', 'python', 'voz_worker.py');
+  assert.strictEqual(workerScriptPath({ scriptPath: script }), script);
 });

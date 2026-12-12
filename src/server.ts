@@ -1,7 +1,10 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as stream from 'node:stream';
+import * as streamPromises from 'node:stream/promises';
 import { CHANNELS, DESKTOP_ONLY_CHANNELS } from './channels';
 import { createCore, mergeHandlers, type Host, type Input } from './core';
 import { loadToken, tokenMatches } from './token';
@@ -122,6 +125,20 @@ function venvPython(dataDir: string): string {
   return process.platform === 'win32' ? path.join(env, 'Scripts', 'python.exe') : path.join(env, 'bin', 'python');
 }
 
+/**
+ * Só o nome do arquivo enviado: sem pastas (`/`, `\`), sem pontos/espaços no
+ * fim, sem caracteres proibidos e sem nomes reservados do Windows; `null` = inválido.
+ */
+export function uploadName(raw: string): string | null {
+  const name = (raw.split(/[\\/]/).pop() ?? '')
+    .replace(/[\x00-\x1f<>:"|?*]/g, '_')
+    .trim()
+    .replace(/[. ]+$/, '');
+  if (!name || name.startsWith('.')) return null;
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(name)) return null;
+  return name;
+}
+
 /** Sobe o servidor HTTP do Voz. O token nunca vai para o log. */
 export async function startServer(opts: ServerOptions): Promise<{
   url: string;
@@ -238,9 +255,8 @@ export async function startServer(opts: ServerOptions): Promise<{
     } catch {
       raw = '';
     }
-    // Só o nome: sem pastas (nem `/` nem `\`), sem `..`, sem caracteres de controle.
-    const name = (raw.split(/[\\/]/).pop() ?? '').replace(/[\x00-\x1f<>:"|?*]/g, '_').trim();
-    if (!name || /^\.+$/.test(name)) {
+    const name = uploadName(raw);
+    if (!name) {
       json(res, 400, { ok: false, message: 'Nome de arquivo inválido.' });
       return;
     }
@@ -249,44 +265,56 @@ export async function startServer(opts: ServerOptions): Promise<{
       return;
     }
     fs.mkdirSync(uploads, { recursive: true });
-    const ext = path.extname(name);
-    const base = name.slice(0, name.length - ext.length);
-    let file = path.join(uploads, name);
-    for (let n = 2; fs.existsSync(file); n++) file = path.join(uploads, `${base}-${n}${ext}`);
-    const part = file + '.parte';
-    const ok = await new Promise<boolean>((resolve, reject) => {
-      const out = fs.createWriteStream(part);
-      let size = 0;
-      let failed = false;
-      req.on('data', (chunk: Buffer) => {
-        if (failed) return;
+    const part = path.join(uploads, `.${crypto.randomBytes(8).toString('hex')}.parte`);
+    let size = 0;
+    const counter = new stream.Transform({
+      transform(chunk: Buffer, _enc, done) {
         size += chunk.length;
-        if (size > MAX_UPLOAD) {
-          failed = true;
-          req.pause();
-          out.destroy();
-          resolve(false);
-          return;
-        }
-        out.write(chunk);
-      });
-      req.on('end', () => {
-        if (!failed) out.end(() => resolve(true));
-      });
-      req.on('error', (err) => {
-        out.destroy();
-        reject(err);
-      });
-    }).catch((err) => {
-      fs.rmSync(part, { force: true });
-      throw err;
+        if (size > MAX_UPLOAD) done(new HttpError(413, UPLOAD_TOO_BIG));
+        else done(null, chunk);
+      },
     });
-    if (!ok) {
+    // `pipeline` não percebe o aborto do cliente em todos os casos: 'close' antes de 'end' aborta.
+    let ended = false;
+    req.once('end', () => (ended = true));
+    const aborted = new Promise<never>((_, reject) => {
+      req.once('close', () => {
+        if (!ended) reject(new Error('Envio interrompido.'));
+      });
+    });
+    aborted.catch(() => undefined);
+    try {
+      await Promise.race([streamPromises.pipeline(req, counter, fs.createWriteStream(part, { flags: 'wx' })), aborted]);
+    } catch (err) {
       fs.rmSync(part, { force: true });
-      tooBig(req, res, UPLOAD_TOO_BIG);
+      if (err instanceof HttpError) tooBig(req, res, err.message);
+      else if (!res.destroyed) {
+        res.setHeader('connection', 'close');
+        json(res, 400, { ok: false, message: message(err) });
+      }
       return;
     }
-    fs.renameSync(part, file);
+    const ext = path.extname(name);
+    const base = name.slice(0, name.length - ext.length);
+    let file = '';
+    try {
+      for (let n = 1; ; n++) {
+        const candidate = path.join(uploads, n === 1 ? name : `${base}-${n}${ext}`);
+        try {
+          // `wx` reserva o nome de forma atômica; dois envios simultâneos não colidem.
+          fs.closeSync(fs.openSync(candidate, 'wx'));
+          file = candidate;
+          break;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || n > 1000) throw err;
+        }
+      }
+      fs.renameSync(part, file);
+    } catch (err) {
+      fs.rmSync(part, { force: true });
+      json(res, 500, { ok: false, message: message(err) });
+      return;
+    }
     json(res, 200, { ok: true, data: file });
   }
 
@@ -372,7 +400,8 @@ export async function startServer(opts: ServerOptions): Promise<{
         json(res, 405, { ok: false, message: 'Use POST.' });
         return;
       }
-      if (!sameOrigin(req)) {
+      // Upload exige Origin (o navegador sempre manda em POST de fetch).
+      if (req.headers.origin === undefined || !sameOrigin(req)) {
         json(res, 403, { ok: false, message: 'Origem não permitida.' });
         return;
       }

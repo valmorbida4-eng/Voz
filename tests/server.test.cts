@@ -198,8 +198,10 @@ test('o log nunca contém o token', () => {
 });
 
 function upload(s: any, name: string, body: Buffer, extra: any = {}): Promise<any> {
+  const host = new URL(s.url).host;
   return request('POST', s.url + 'api/upload', {
     cookie: AUTH.cookie,
+    origin: 'http://' + host,
     'content-type': 'application/octet-stream',
     'x-voz-name': encodeURIComponent(name),
     ...extra,
@@ -236,6 +238,7 @@ test('upload de 51 MB: 413 com mensagem clara', async () => {
         cookie: AUTH.cookie,
         'content-type': 'application/octet-stream',
         'x-voz-name': 'grande.wav',
+        origin: s.url.replace(/\/$/, ''),
         'content-length': String(size),
       },
     }, (res: any) => {
@@ -288,4 +291,46 @@ test('index.html: todo script/css/img referenciado responde 200', async () => {
   assert.ok(refs.indexOf('web-bridge.js') < refs.indexOf('renderer.js'));
   for (const ref of refs) assert.equal((await request('GET', s.url + ref, h)).status, 200, ref);
   assert.match(index.text, /connect-src 'self'/);
+});
+
+function partFiles() {
+  const dir = path.join(dataDir, 'uploads');
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f: string) => f.endsWith('.parte')) : [];
+}
+
+test('upload sem Origin: 403', async () => {
+  const s = await boot();
+  const r = await request('POST', s.url + 'api/upload', { cookie: AUTH.cookie, 'content-type': 'application/octet-stream', 'x-voz-name': 'a.wav' }, 'a');
+  assert.equal(r.status, 403);
+});
+
+test('upload: nomes reservados do Windows recusados; ponto/espaço final removido', async () => {
+  const s = await boot();
+  for (const n of ['CON.wav', 'con', 'Lpt1.txt', 'nul.wav. ']) assert.equal((await upload(s, n, Buffer.from('a'))).status, 400, n);
+  const r = await upload(s, 'a.wav.', Buffer.from('a'));
+  assert.equal(JSON.parse(r.text).data, path.join(dataDir, 'uploads', 'a.wav'));
+});
+
+test('upload abortado não deixa .parte', async () => {
+  const s = await boot();
+  await new Promise<void>((resolve) => {
+    const req = http.request(s.url + 'api/upload', {
+      method: 'POST',
+      headers: { cookie: AUTH.cookie, origin: s.url.replace(/\/$/, ''), 'content-type': 'application/octet-stream', 'x-voz-name': 'cortado.wav', 'content-length': '100000' },
+    });
+    req.on('error', () => resolve());
+    req.write(Buffer.alloc(1000), () => setTimeout(() => req.destroy(), 50));
+  });
+  for (let i = 0; i < 40 && partFiles().length; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(partFiles(), []);
+  assert.equal(fs.existsSync(path.join(dataDir, 'uploads', 'cortado.wav')), false);
+});
+
+test('dois uploads simultâneos com o mesmo nome geram dois arquivos', async () => {
+  const s = await boot();
+  const [a, b] = await Promise.all([upload(s, 'par.wav', Buffer.from('1')), upload(s, 'par.wav', Buffer.from('2'))]);
+  const pa = JSON.parse(a.text).data;
+  const pb = JSON.parse(b.text).data;
+  assert.notEqual(pa, pb);
+  assert.deepEqual([fs.readFileSync(pa, 'utf8'), fs.readFileSync(pb, 'utf8')].sort(), ['1', '2']);
 });

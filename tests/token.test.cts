@@ -9,8 +9,11 @@ const { loadToken } = require('../build/token.js');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voz-token-'));
 
-test('VOZ_TOKEN tem prioridade', () => {
-  assert.equal(loadToken({ VOZ_TOKEN: 'abc' }, path.join(dir, 'x', 'token'), false), 'abc');
+test('VOZ_TOKEN tem prioridade e precisa ser forte', () => {
+  const good = 'Abc-123._~'.repeat(4);
+  assert.equal(loadToken({ VOZ_TOKEN: good }, path.join(dir, 'x', 'token'), false), good);
+  assert.throws(() => loadToken({ VOZ_TOKEN: 'abc' }, path.join(dir, 'x', 'token'), false), /VOZ_TOKEN inválido/);
+  assert.throws(() => loadToken({ VOZ_TOKEN: 'a'.repeat(31) + ' ' + 'b' }, path.join(dir, 'x', 'token'), false), /VOZ_TOKEN inválido/);
 });
 
 test('sem a variável, cria, reaproveita e renova o arquivo', () => {

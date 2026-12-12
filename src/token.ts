@@ -9,7 +9,12 @@ import * as path from 'node:path';
  */
 export function loadToken(env: NodeJS.ProcessEnv, file: string, renew: boolean): string {
   const fromEnv = env.VOZ_TOKEN?.trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv) {
+    if (!/^[A-Za-z0-9._~-]{32,}$/.test(fromEnv)) {
+      throw new Error('VOZ_TOKEN inválido: use ao menos 32 caracteres entre A-Z, a-z, 0-9, ".", "_", "~" e "-".');
+    }
+    return fromEnv;
+  }
   if (!renew) {
     try {
       const stored = fs.readFileSync(file, 'utf8').trim();

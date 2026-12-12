@@ -9,6 +9,27 @@ import { loadToken, tokenMatches } from './token';
 const UNAVAILABLE = 'Indisponível no modo servidor.';
 const MAX_BODY = 1024 * 1024;
 const COOKIE = 'voz_token';
+const COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
+const MAX_SSE_CLIENTS = 8;
+const HEARTBEAT_MS = 25000;
+/** Arquivos que o `index.html` carrega (o resto de `build/` é código do servidor). */
+const STATIC_FILES = new Set([
+  'index.html',
+  'style.css',
+  'renderer.js',
+  'wav16.js',
+  'cvaudio.js',
+  'web-bridge.js',
+  'icon.png',
+  'icon.ico',
+]);
+const STATIC_EXT = new Set(['.html', '.js', '.css', '.png', '.svg', '.ico', '.woff2', '.json']);
+
+class HttpError extends Error {
+  constructor(readonly status: number, msg: string) {
+    super(msg);
+  }
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -18,6 +39,7 @@ const MIME: Record<string, string> = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
   '.wav': 'audio/wav',
 };
 
@@ -81,8 +103,9 @@ function readBody(req: http.IncomingMessage): Promise<string> {
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BODY) {
-        reject(new Error('Pedido grande demais.'));
-        req.destroy();
+        req.removeAllListeners('data');
+        req.pause();
+        reject(new HttpError(413, 'Pedido grande demais.'));
         return;
       }
       chunks.push(chunk);
@@ -147,9 +170,15 @@ export async function startServer(opts: ServerOptions): Promise<{
     } catch {
       rel = '';
     }
-    const file = path.resolve(staticDir, '.' + rel);
+    const name = rel.replace(/^\/+/, '');
+    const allowed =
+      /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)?$/.test(name) &&
+      !name.split('/').some((part) => part.startsWith('.')) &&
+      STATIC_EXT.has(path.extname(name).toLowerCase()) &&
+      (STATIC_FILES.has(name) || name.startsWith('assets/'));
+    const file = path.resolve(staticDir, name);
     const inside = file.startsWith(staticDir + path.sep);
-    if (!rel || rel.includes('\0') || !inside || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    if (!allowed || !inside || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('Não encontrado.');
       return;
@@ -173,7 +202,7 @@ export async function startServer(opts: ServerOptions): Promise<{
       }
       res.writeHead(303, {
         location: '/',
-        'set-cookie': `${COOKIE}=${opts.token}; HttpOnly; SameSite=Strict; Path=/`,
+        'set-cookie': `${COOKIE}=${opts.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${COOKIE_MAX_AGE}`,
       });
       res.end();
       return;
@@ -185,6 +214,10 @@ export async function startServer(opts: ServerOptions): Promise<{
     }
 
     if (url.pathname === '/api/events' && req.method === 'GET') {
+      if (clients.size >= MAX_SSE_CLIENTS) {
+        json(res, 503, { ok: false, message: 'Conexões de eventos demais.' });
+        return;
+      }
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store',
@@ -192,7 +225,12 @@ export async function startServer(opts: ServerOptions): Promise<{
       });
       res.write(': ok\n\n');
       clients.add(res);
-      req.on('close', () => clients.delete(res));
+      const ping = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
+      ping.unref();
+      req.on('close', () => {
+        clearInterval(ping);
+        clients.delete(res);
+      });
       return;
     }
 
@@ -206,13 +244,40 @@ export async function startServer(opts: ServerOptions): Promise<{
         json(res, 404, { ok: false, message: 'Canal desconhecido.' });
         return;
       }
+      // Sem checagem do cabeçalho Host de propósito: no Colab o servidor fica em
+      // 127.0.0.1 atrás do túnel (cloudflared) e o Host chega como o domínio do
+      // túnel. Token + Origin bastam contra CSRF.
+      const origin = req.headers.origin;
+      if (origin !== undefined) {
+        let originHost = '';
+        try {
+          originHost = new URL(origin).host;
+        } catch {
+          /* Origin inválida: recusa abaixo */
+        }
+        if (!originHost || originHost !== req.headers.host) {
+          json(res, 403, { ok: false, message: 'Origem não permitida.' });
+          return;
+        }
+      }
+      const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+      if (type !== 'application/json') {
+        json(res, 415, { ok: false, message: 'Use content-type application/json.' });
+        return;
+      }
       let input: Input;
       try {
         const text = await readBody(req);
         const parsed: unknown = text ? JSON.parse(text) : {};
         input = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Input) : {};
       } catch (err) {
-        json(res, 400, { ok: false, message: message(err) });
+        if (err instanceof HttpError) {
+          res.setHeader('connection', 'close');
+          json(res, err.status, { ok: false, message: err.message });
+          res.on('finish', () => req.destroy());
+        } else {
+          json(res, 400, { ok: false, message: message(err) });
+        }
         return;
       }
       try {
@@ -252,6 +317,7 @@ export async function startServer(opts: ServerOptions): Promise<{
     send,
     async close(): Promise<void> {
       for (const res of clients) res.end();
+      server.closeAllConnections();
       clients.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await core.dispose();

@@ -17,6 +17,9 @@ fs.writeFileSync(
 );
 const TOKEN = 'a'.repeat(64);
 let server: any;
+const logs: string[] = [];
+const JSON_TYPE = { 'content-type': 'application/json' };
+const AUTH = { cookie: 'voz_token=' + TOKEN, ...JSON_TYPE };
 
 function request(method: string, url: string, headers: any = {}, body?: string): Promise<any> {
   return new Promise((resolve, reject) => {
@@ -32,7 +35,7 @@ function request(method: string, url: string, headers: any = {}, body?: string):
 }
 
 async function boot() {
-  if (!server) server = await startServer({ port: 0, host: '127.0.0.1', dataDir, token: TOKEN, log: () => {} });
+  if (!server) server = await startServer({ port: 0, host: '127.0.0.1', dataDir, token: TOKEN, log: (line: string) => logs.push(line) });
   return server;
 }
 
@@ -102,6 +105,7 @@ test('token certo: 303 com cookie; cookie abre / e a API', async () => {
   assert.match(cookie, /HttpOnly/);
   assert.match(cookie, /SameSite=Strict/);
   assert.match(cookie, /Path=\//);
+  assert.match(cookie, /Max-Age=2592000/);
   const headers = { cookie: cookie.split(';')[0] };
   const index = await request('GET', s.url, headers);
   assert.equal(index.status, 200);
@@ -109,9 +113,9 @@ test('token certo: 303 com cookie; cookie abre / e a API', async () => {
   const state = await request('POST', s.url + 'api/state', { ...headers, 'content-type': 'application/json' }, '{}');
   assert.equal(state.status, 200);
   assert.equal(JSON.parse(state.text).ok, true);
-  const missing = await request('POST', s.url + 'api/inexistente', headers, '{}');
+  const missing = await request('POST', s.url + 'api/inexistente', { ...headers, ...JSON_TYPE }, '{}');
   assert.equal(missing.status, 404);
-  const desktop = await request('POST', s.url + 'api/choose-texts', headers, '{}');
+  const desktop = await request('POST', s.url + 'api/choose-texts', { ...headers, ...JSON_TYPE }, '{}');
   assert.deepEqual(JSON.parse(desktop.text), { ok: false, message: 'Indisponível no modo servidor.' });
   const traversal = await request('GET', s.url + '..%2Fpackage.json', headers);
   assert.equal(traversal.status, 404);
@@ -135,4 +139,60 @@ test('SSE recebe evento de host.send', async () => {
     req.on('error', reject);
   });
   assert.match(got, /event: teste\ndata: \{"msg":"ola"\}\n\n/);
+});
+
+test('POST exige JSON e mesma origem', async () => {
+  const s = await boot();
+  const plain = await request('POST', s.url + 'api/state', { cookie: AUTH.cookie, 'content-type': 'text/plain' }, '{}');
+  assert.equal(plain.status, 415);
+  const cross = await request('POST', s.url + 'api/state', { ...AUTH, host: '127.0.0.1:8790', origin: 'http://127.0.0.1:9999' }, '{}');
+  assert.equal(cross.status, 403);
+  const same = await request('POST', s.url + 'api/state', { ...AUTH, host: '127.0.0.1:8790', origin: 'http://127.0.0.1:8790' }, '{}');
+  assert.equal(same.status, 200);
+  assert.equal(JSON.parse(same.text).ok, true);
+});
+
+test('corpo maior que 1 MB dá 413', async () => {
+  const s = await boot();
+  const r = await request('POST', s.url + 'api/state', AUTH, JSON.stringify({ x: 'a'.repeat(1024 * 1024 + 10) })).catch((err: any) => ({ status: 'erro:' + err.code }));
+  assert.equal(r.status, 413);
+});
+
+test('estáticos: só a allowlist, sem traversal', async () => {
+  const s = await boot();
+  const h = { cookie: AUTH.cookie };
+  for (const p of ['style.css', 'renderer.js', 'assets/logo.svg']) {
+    assert.equal((await request('GET', s.url + p, h)).status, 200, p);
+  }
+  for (const p of [
+    'server.js', 'token.js', 'core.js', 'main.js', 'preload.js', 'setup-cli.js', 'channels.js',
+    '%2e%2e/package.json', '%2e%2e%2fpackage.json', '..%5Cpackage.json', '..\\package.json',
+    encodeURIComponent(path.join(__dirname, '..', 'package.json')),
+    '%2F' + encodeURIComponent(path.join(__dirname, '..', 'package.json').replace(/^\//, '')),
+  ]) {
+    assert.equal((await request('GET', s.url + p, h)).status, 404, p);
+  }
+});
+
+test('SSE: no máximo 8 conexões', async () => {
+  const s = await boot();
+  const open: any[] = [];
+  const statuses: number[] = [];
+  for (let i = 0; i < 9; i++) {
+    statuses.push(await new Promise<number>((resolve, reject) => {
+      const req = http.get(s.url + 'api/events', { headers: { cookie: AUTH.cookie } }, (res: any) => {
+        open.push(req);
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+    }));
+  }
+  for (const req of open) req.destroy();
+  assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200, 200, 200, 503]);
+  await new Promise((r) => setTimeout(r, 50));
+});
+
+test('o log nunca contém o token', () => {
+  assert.ok(!logs.some((line) => line.includes(TOKEN)));
 });

@@ -19,9 +19,12 @@ dependências npm de produção.
   tokenizador `.json` e um WAV de voz de referência.
 - **Motores locais (Chatterbox/Qwen/Kokoro):** um Python com os pacotes
   instalados. A Voz sonda os pacotes (`importlib`) e desabilita o motor que
-  não existir, mostrando a razão. No Windows o Python padrão é
-  `C:\tts-teste\venv\Scripts\python.exe`; no Linux o campo começa vazio.
-  Para o Kokoro: `pip install --only-binary spacy,thinc kokoro espeakng-loader`
+  não existir, mostrando a razão. Você não precisa montar o Python à mão: o
+  assistente da Voz cria um ambiente próprio e instala tudo (veja
+  [Instalar os motores](#instalar-os-motores)). Se preferir o seu Python, no
+  Windows o padrão é `C:\tts-teste\venv\Scripts\python.exe` e no Linux o
+  campo começa vazio. Para o Kokoro nesse caso:
+  `pip install --only-binary spacy,thinc kokoro espeakng-loader`
   (o `espeakng-loader` traz o espeak-ng usado no português; confira depois se
   o pip não trocou a versão do numpy dos outros motores).
 - **Windows:** os caminhos padrão do Higgs apontam para
@@ -31,8 +34,9 @@ dependências npm de produção.
   `C:\higgs\vozes`. Tudo pode ser ajustado nas Configurações.
 - **Linux:** compile o HiggsTTS.cpp e aponte o `higgs_cli`, o modelo e o
   tokenizador nas Configurações (os campos começam vazios).
-- **Whisper (Transcrever):** o `whisper-cli` do whisper.cpp compilado com
-  Vulkan e um modelo `ggml-*.bin`; veja [Transcrever](#transcrever-fala--texto).
+- **Whisper (Transcrever):** o instalador do Windows já traz o `whisper-cli`;
+  falta só um modelo `ggml-*.bin`. No Linux é preciso compilar o whisper.cpp;
+  veja [Transcrever](#transcrever-fala--texto).
 
 ## Instalar e usar
 
@@ -85,6 +89,32 @@ launcher é consultado, iniciado ou parado pela Voz; quem escolhe o que fica
 rodando é o próprio launcher. A Voz nunca mata processos além do
 `higgs_cli`/worker Python desta geração e nunca passa `--temperature`.
 
+## Instalar os motores
+
+Chatterbox, Qwen3-TTS e Kokoro precisam de Python e de pesos grandes. A Voz
+prepara tudo e **só baixa depois da sua confirmação**, mostrando nome, origem e
+tamanho de cada item.
+
+**Pelo app:** abra **Preparar motores**, escolha os motores e confirme cada
+download. Ao fim, o teste do motor passa e o Python do ambiente é configurado.
+
+**Sem janela (terminal, por exemplo num servidor):**
+
+```bash
+npm run build
+node build/setup-cli.js --motores kokoro,qwen [--sim] [--pasta <dir>]
+```
+
+- `--motores`: lista separada por vírgula (`chatterbox`, `qwen`, `kokoro`).
+- `--sim`: confirma todos os downloads sem perguntar (cada item ainda é
+  impresso). Sem ele, cada item pergunta `Baixar <nome> de <origem> (<tamanho>)? [s/N]`;
+  resposta vazia é "não".
+- `--pasta`: onde ficam o uv e o ambiente (padrão `~/.voz`).
+- Ctrl+C cancela e encerra os processos filhos.
+- Ao fim, o comando mostra o caminho do Python do ambiente: configure-o na Voz
+  (ou no modo servidor). Sai com código 0 se todos os motores passaram no
+  teste; senão, com 1.
+
 ## Transcrever (fala → texto)
 
 A aba **Transcrever** converte arquivos de áudio em `.txt` (e `.srt`) com o
@@ -94,18 +124,20 @@ entre transcrições — e o áudio nunca sai da máquina.
 
 ### Requisitos
 
-- **`whisper-cli` compilado com Vulkan.** No Windows o caminho padrão é
-  `C:\whisper\whisper.cpp\build-vk\bin\Release\whisper-cli.exe`; no Linux o
-  campo começa vazio. Para compilar:
+- **`whisper-cli`.** O instalador do Windows já traz o `whisper-cli` (desde a
+  v0.4.2); não há nada para compilar. No Windows o caminho padrão fica na
+  pasta de recursos do app. Só no **Linux** é preciso compilar o
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) com Vulkan e apontar o
+  executável nas Configurações (o campo começa vazio). Para compilar:
 
-  ```powershell
-  git clone https://github.com/ggml-org/whisper.cpp C:\whisper\whisper.cpp
-  cd C:\whisper\whisper.cpp
+  ```bash
+  git clone https://github.com/ggml-org/whisper.cpp
+  cd whisper.cpp
   cmake -B build-vk -DGGML_VULKAN=ON
   cmake --build build-vk --config Release --target whisper-cli
   ```
 
-  O executável sai em `build-vk\bin\Release\whisper-cli.exe`.
+  O executável sai em `build-vk/bin/whisper-cli`.
 - **Modelo `ggml-*.bin`.** O padrão é o `ggml-large-v3-turbo.bin` (~1,6 GB) em
   `C:\models\whisper\`. Baixe com o script do próprio projeto:
 

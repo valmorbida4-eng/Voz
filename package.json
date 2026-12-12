@@ -10,6 +10,7 @@
     "build": "node scripts/build.cts",
     "icons": "node scripts/make-icon.cts",
     "start": "npm run build && electron .",
+    "setup": "npm run build && node build/setup-cli.js",
     "typecheck": "tsc -p tsconfig.tools.json",
     "test": "npm run build && npm run typecheck && node --test",
     "smoke:ui": "npm run build && electron scripts/smoke.cts",

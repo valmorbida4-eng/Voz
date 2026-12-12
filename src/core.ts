@@ -1353,3 +1353,19 @@ export function createCore(host: Host) {
     applyArgs,
   };
 }
+
+/** Junta grupos de handlers; falha se um canal aparecer em mais de um grupo. */
+export function mergeHandlers(
+  ...groups: Record<string, (input: Input) => unknown>[]
+): Record<string, (input: Input) => unknown> {
+  const all: Record<string, (input: Input) => unknown> = {};
+  for (const group of groups) {
+    for (const [channel, handle] of Object.entries(group)) {
+      if (Object.prototype.hasOwnProperty.call(all, channel)) {
+        throw new Error(`Canal duplicado: ${channel}`);
+      }
+      all[channel] = handle;
+    }
+  }
+  return all;
+}

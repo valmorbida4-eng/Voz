@@ -13,6 +13,7 @@
     "setup": "npm run build && node build/setup-cli.js",
     "typecheck": "tsc -p tsconfig.tools.json",
     "test": "npm run build && npm run typecheck && node --test",
+    "servidor": "npm run build && node build/server.js",
     "smoke:ui": "npm run build && electron scripts/smoke.cts",
     "dist:win": "npm run build && node scripts/fetch-whisper.cts && electron-builder --win nsis --x64 --publish never && node scripts/checksum.cts",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb rpm --publish never && node scripts/checksum.cts"

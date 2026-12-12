@@ -12,7 +12,7 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
-import { createCore, type Host, type Input } from './core';
+import { createCore, mergeHandlers, type Host, type Input } from './core';
 import { parseArgs, type ParsedArgs } from './args';
 import { WHISPER_DOWNLOADS } from './whisper';
 import { pasteText, type ExecFileFn } from './paste';
@@ -519,7 +519,7 @@ function isMainWindow(event: Electron.IpcMainInvokeEvent): boolean {
 }
 
 function registerHandlers(): void {
-  const all = { ...requireCore().handlers, ...desktopHandlers() };
+  const all = mergeHandlers(requireCore().handlers, desktopHandlers());
   for (const [channel, handle] of Object.entries(all)) {
     ipcMain.handle(channel, async (event, raw) => {
       if (!isMainWindow(event)) throw new Error('Origem do pedido inválida.');

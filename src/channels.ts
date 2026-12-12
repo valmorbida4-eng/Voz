@@ -42,3 +42,22 @@ export const CHANNELS: readonly string[] = [
   'setup-seen',
   'setup-higgs-help',
 ];
+
+/**
+ * Canais que só existem no desktop (diálogos nativos, ditado, atualização). O
+ * núcleo atende o resto; no servidor estes respondem com erro.
+ */
+export const DESKTOP_ONLY_CHANNELS: readonly string[] = [
+  'choose-texts',
+  'choose-out-dir',
+  'choose-audio',
+  'open-whisper-download',
+  'dictate-state',
+  'dictate-result',
+  'save-wav',
+  'update-check',
+  'update-download',
+  'update-install',
+  'update-last-install',
+  'update-open-release',
+];

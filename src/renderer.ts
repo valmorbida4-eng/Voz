@@ -1985,11 +1985,12 @@ function setupDecide(key: string, ok: boolean): void {
   } else {
     setupDecisions.set(key, ok);
   }
+  if (!ok) field('setup-step').textContent = 'A instalação para sem este item.';
   const row = document.querySelector<HTMLElement>('#setup-downloads li[data-key="' + CSS.escape(key) + '"]');
   if (row) {
     row.querySelectorAll('button').forEach((b) => (b.disabled = true));
     const meta = row.querySelector('.setup-choice');
-    if (meta) meta.textContent = ok ? 'Aprovado' : 'Pulado';
+    if (meta) meta.textContent = ok ? 'Aprovado' : 'Não baixado';
   }
 }
 
@@ -2021,7 +2022,7 @@ function renderSetupDownloads(items: SetupItem[]): void {
     yes.addEventListener('click', () => setupDecide(key, true));
     const no = document.createElement('button');
     no.type = 'button';
-    no.textContent = 'Pular';
+    no.textContent = 'Não baixar';
     no.addEventListener('click', () => setupDecide(key, false));
     const choice = document.createElement('span');
     choice.className = 'muted setup-choice';
@@ -2036,7 +2037,7 @@ function setSetupRunning(running: boolean): void {
   setupRunning = running;
   field<HTMLButtonElement>('setup-install').disabled = running;
   field<HTMLButtonElement>('setup-cancel').disabled = !running;
-  field<HTMLButtonElement>('setup-progress').hidden = !running;
+  field<HTMLProgressElement>('setup-progress').hidden = !running;
   document.querySelectorAll<HTMLInputElement>('#setup-engines input[data-engine]').forEach((input) => {
     if (running) input.disabled = true;
   });

@@ -62,6 +62,7 @@ import { RECIPES, type PyEngine } from './setup/catalog';
 import { buildPlan, type DownloadItem } from './setup/plan';
 import { downloadFile, hfRepoBytes, runProcess } from './setup/uv';
 import { installEngines } from './setup/installer';
+import { shouldSwitchPython } from './setup/switch';
 import {
   applyCommon,
   defaultConfig,
@@ -1448,8 +1449,9 @@ function disposeDictate(): void {
 // --- Assistente "Preparar motores" -------------------------------------------
 
 const PY_ENGINES: PyEngine[] = ['chatterbox', 'qwen', 'kokoro'];
-/** Instalação em curso (uma por vez). */
+/** Assistente em curso (plano ou instalação), um por vez; cancelar aborta. */
 let setupAbort: AbortController | undefined;
+let setupInstalling = false;
 /** Confirmações de download esperando resposta da janela, por id. */
 const setupPending = new Map<number, (ok: boolean) => void>();
 let setupNextId = 1;
@@ -1476,23 +1478,47 @@ function rejectSetupPending(): void {
 
 async function setupPlan(input: Input): Promise<DownloadItem[]> {
   const engines = readPyEngines(input.engines);
-  const weights: Partial<Record<PyEngine, number | null>> = {};
-  for (const id of engines) weights[id] = await hfRepoBytes(RECIPES[id].hfRepo);
-  const uvDir = path.join(setupRoot(), 'uv');
-  const haveUv = fs.existsSync(uvDir) && fs.readdirSync(uvDir).length > 0;
-  return buildPlan(engines, { uv: haveUv, venv: fs.existsSync(setupVenvPython()), weights: {} }, { uv: null, weights });
+  if (setupInstalling) throw new Error('Já há uma instalação em curso.');
+  // O controlador nasce no plano: cancelar ou fechar já vale nesta fase.
+  setupAbort?.abort();
+  const abort = new AbortController();
+  setupAbort = abort;
+  try {
+    const weights: Partial<Record<PyEngine, number | null>> = {};
+    for (const id of engines) weights[id] = await hfRepoBytes(RECIPES[id].hfRepo, abort.signal);
+    if (abort.signal.aborted) throw new Error('Instalação cancelada.');
+    const uvDir = path.join(setupRoot(), 'uv');
+    const haveUv = fs.existsSync(uvDir) && fs.readdirSync(uvDir).length > 0;
+    return buildPlan(engines, { uv: haveUv, venv: fs.existsSync(setupVenvPython()), weights: {} }, { uv: null, weights });
+  } catch (err) {
+    if (setupAbort === abort) setupAbort = undefined;
+    throw err;
+  }
 }
 
 async function setupInstall(input: Input) {
   const engines = readPyEngines(input.engines);
   if (!engines.length) throw new Error('Marque pelo menos um motor.');
-  if (setupAbort) throw new Error('Já há uma instalação em curso.');
-  if (session.busy) throw new Error('Espere a geração ou a transcrição terminar.');
-  const abort = new AbortController();
+  if (setupInstalling) throw new Error('Já há uma instalação em curso.');
+  // Usa o controlador do plano; se foi cancelado nessa fase, não instala.
+  const abort = setupAbort ?? new AbortController();
   setupAbort = abort;
-  // O que o Python atual já tinha antes da instalação.
-  const before = probeCache && probeCache.python === config.python ? probeCache.engines : null;
+  if (abort.signal.aborted) {
+    setupAbort = undefined;
+    throw new Error('Instalação cancelada.');
+  }
+  if (session.busy) {
+    setupAbort = undefined;
+    throw new Error('Espere a geração ou a transcrição terminar.');
+  }
+  setupInstalling = true;
   try {
+    // O que o Python atual já tinha: espera o probe dele terminar.
+    ensureProbe();
+    if (probeInFlight) await probeInFlight.catch(() => undefined);
+    const probe = probeCache;
+    const before = probe && probe.python === config.python && !probe.error ? probe.engines : null;
+    if (abort.signal.aborted) throw new Error('Instalação cancelada.');
     const result = await installEngines(
       engines,
       setupRoot(),
@@ -1515,9 +1541,8 @@ async function setupInstall(input: Input) {
       },
     );
     // Só troca o Python se algum motor passou no teste e o atual não o tinha.
-    const gained = engines.some((id) => result.tested[id] && !(before && before[id]));
     let switched = false;
-    if (gained && config.python !== result.python) {
+    if (shouldSwitchPython(before, result.tested) && config.python !== result.python) {
       config = { ...config, python: result.python };
       persistConfig();
       switched = true;
@@ -1527,6 +1552,7 @@ async function setupInstall(input: Input) {
     return { ...result, switched };
   } finally {
     rejectSetupPending();
+    setupInstalling = false;
     if (setupAbort === abort) setupAbort = undefined;
   }
 }

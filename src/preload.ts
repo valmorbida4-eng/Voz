@@ -1,45 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import { CHANNELS } from './channels';
 
-const channels = new Set([
-  'state',
-  'resources',
-  'save-config',
-  'estimate',
-  'choose-file',
-  'choose-texts',
-  'choose-out-dir',
-  'choose-audio',
-  'generate',
-  'cancel',
-  'transcribe',
-  'transcribe-cancel',
-  'dictate-check',
-  'open-whisper-download',
-  'dictate-transcribe',
-  'dictate-state',
-  'dictate-result',
-  'open-out-dir',
-  'read-audio',
-  'save-wav',
-  'cv-index',
-  'cv-clip',
-  'cv-add-voice',
-  'cv-rename-voice',
-  'cv-remove-voice',
-  'show-item',
-  'update-check',
-  'update-download',
-  'update-install',
-  'update-last-install',
-  'update-open-release',
-  'setup-state',
-  'setup-plan',
-  'setup-confirm',
-  'setup-install',
-  'setup-cancel',
-  'setup-seen',
-  'setup-higgs-help',
-]);
+// A lista vem de ./channels; o build a embute aqui, porque o preload com
+// sandbox não pode carregar arquivos locais com require.
+const channels = new Set(CHANNELS);
 
 contextBridge.exposeInMainWorld('voz', {
   invoke(channel: string, input?: object) {

@@ -34,6 +34,24 @@ function copyStatic() {
   }
 }
 
+// O preload roda com sandbox: lá o `require` só aceita `electron` e poucos
+// módulos do Node, nunca arquivos locais. A lista de canais (build/channels.js)
+// é embutida no lugar do `require("./channels")`.
+function inlineChannels() {
+  const file = path.join(buildDir, 'preload.js');
+  const source = fs.readFileSync(file, 'utf8');
+  const pattern = /const (\w+) = require\("\.\/channels"\);/;
+  const match = source.match(pattern);
+  if (!match) throw new Error('preload.js sem o require de ./channels.');
+  const channelsFile = path.join(buildDir, 'channels.js');
+  delete require.cache[channelsFile];
+  const { CHANNELS } = require(channelsFile);
+  const inlined = source.replace(pattern, `const ${match[1]} = { CHANNELS: ${JSON.stringify(CHANNELS)} };`);
+  if (/require\("\.\//.test(inlined)) throw new Error('preload.js ainda carrega arquivo local.');
+  fs.writeFileSync(file, inlined, 'utf8');
+}
+
 runTsc('tsconfig.json');
+inlineChannels();
 runTsc('tsconfig.renderer.json');
 copyStatic();

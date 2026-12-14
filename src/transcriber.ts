@@ -4,6 +4,7 @@ import * as path from 'path';
 import { spawn, ChildProcess } from 'child_process';
 import {
   buildWhisperArgs,
+  isOggOpus,
   isSupportedAudio,
   needsFfmpeg,
   parseProgress,
@@ -17,6 +18,33 @@ import { killChild } from './runner';
 export interface TranscribeItem {
   /** Caminho absoluto do áudio de origem. */
   file: string;
+  /**
+   * O mesmo áudio já convertido pelo app para WAV 16 kHz mono (o renderizador
+   * decodifica o que o `whisper-cli` não lê quando não há `ffmpeg`). Quando
+   * vem, é ele que vai ao `whisper-cli`; `file` continua dando nome à saída.
+   */
+  wav?: Uint8Array;
+}
+
+/**
+ * `true` quando o arquivo não pode ir direto ao `whisper-cli`: pela extensão
+ * (M4A, OPUS, WEBM…) ou, num `.ogg`, pelo conteúdo — Ogg com Opus, como as
+ * mensagens de voz do WhatsApp. Um `.ogg` ilegível é tratado como direto.
+ */
+export async function needsConversion(file: string): Promise<boolean> {
+  if (needsFfmpeg(file)) return true;
+  if (path.extname(file).toLowerCase() !== '.ogg') return false;
+  let handle: fs.promises.FileHandle | undefined;
+  try {
+    handle = await fs.promises.open(file, 'r');
+    const head = Buffer.alloc(64);
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    return isOggOpus(head.subarray(0, bytesRead));
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
 /** Resultado da transcrição de um arquivo. */
@@ -169,7 +197,8 @@ function isInsideDir(dir: string, target: string): boolean {
 /**
  * Fila de transcrição por arquivo: chama o `whisper-cli` uma vez por item,
  * lê o progresso do `-pp` e devolve o `.txt` (e `.srt`). Formatos fora do
- * conjunto direto passam antes por uma conversão `ffmpeg` para WAV 16 kHz mono
+ * conjunto direto (inclusive `.ogg` com Opus) chegam já convertidos pelo app
+ * (`item.wav`) ou passam antes por uma conversão `ffmpeg` para WAV 16 kHz mono
  * num arquivo temporário. Cancelar mata só o processo em curso, por PID.
  */
 export class Transcriber {
@@ -255,12 +284,23 @@ export class Transcriber {
 
     let input = item.file;
     let temp: string | null = null;
-    if (needsFfmpeg(item.file)) {
+    const tempWav = () => path.join(
+      os.tmpdir(),
+      `voz-whisper-${process.pid}-${Date.now()}-${fileIndex}.wav`,
+    );
+    if (item.wav) {
+      // O app já converteu: grava o WAV num temporário e segue por ele.
+      temp = tempWav();
+      try {
+        await fs.promises.writeFile(temp, item.wav);
+      } catch (err) {
+        await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+        return fail(`Falha ao preparar o áudio: ${errorMessage(err)}`);
+      }
+      input = temp;
+    } else if (await needsConversion(item.file)) {
       if (!this.ffmpeg) return fail('Formato não suportado sem o ffmpeg');
-      temp = path.join(
-        os.tmpdir(),
-        `voz-whisper-${process.pid}-${Date.now()}-${fileIndex}.wav`,
-      );
+      temp = tempWav();
       try {
         await this.convert(item.file, temp);
       } catch (err) {

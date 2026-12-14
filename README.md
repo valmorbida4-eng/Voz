@@ -156,9 +156,12 @@ entre transcrições — e o áudio nunca sai da máquina.
 
   O executável sai em `build-vk/bin/whisper-cli` e o modelo em `models/`. A aba
   fica desabilitada com a razão quando o executável ou o modelo não existe.
-- **ffmpeg (opcional).** WAV, MP3, FLAC e OGG vão direto ao `whisper-cli`.
-  M4A, MP4, OPUS, WEBM e AAC só entram com o `ffmpeg` no PATH, que converte
-  para WAV 16 kHz mono num arquivo temporário. Sem ele, o arquivo mostra
+- **ffmpeg (opcional).** WAV, MP3, FLAC e OGG Vorbis vão direto ao
+  `whisper-cli`. M4A, MP4, OPUS, WEBM, AAC e o **OGG com Opus** (mensagem de
+  voz do WhatsApp) precisam de conversão para WAV 16 kHz mono num arquivo
+  temporário: com o `ffmpeg` no PATH, é ele que converte; sem ele, o próprio
+  Voz converte no desktop arquivos de até 8 MiB (cerca de 40 min de mensagem
+  de voz). Acima disso, ou no modo servidor, o arquivo mostra
   **"Formato não suportado sem o ffmpeg"** e a fila segue.
 
 ### Como usar

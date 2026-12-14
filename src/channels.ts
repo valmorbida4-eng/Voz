@@ -14,6 +14,7 @@ export const CHANNELS: readonly string[] = [
   'generate',
   'cancel',
   'transcribe',
+  'transcribe-prepare',
   'transcribe-cancel',
   'dictate-check',
   'open-whisper-download',

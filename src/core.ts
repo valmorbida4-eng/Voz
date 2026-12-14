@@ -13,7 +13,7 @@ import {
   type Synth,
 } from './runner';
 import { PyWorker, type ProbeEngines } from './py_worker';
-import { SessionLock, Transcriber, type TranscribeResult } from './transcriber';
+import { SessionLock, Transcriber, needsConversion, type TranscribeResult } from './transcriber';
 import {
   ENGINES,
   TYPICAL_RTF,
@@ -44,7 +44,7 @@ import {
   type VramInfo,
 } from './resources';
 import type { ParsedArgs } from './args';
-import { whisperUnavailableReason, dictationMissing, bundledWhisperPaths, withBundledWhisper } from './whisper';
+import { whisperUnavailableReason, dictationMissing, bundledWhisperPaths, withBundledWhisper, isSupportedAudio } from './whisper';
 import { WhisperServer } from './whisper-server';
 import { RECIPES, type PyEngine } from './setup/catalog';
 import { buildPlan, type DownloadItem } from './setup/plan';
@@ -961,6 +961,52 @@ export function createCore(host: Host) {
   }
 
   /**
+   * Maior áudio de origem que o app converte sozinho (sem `ffmpeg`). O
+   * renderizador decodifica o arquivo inteiro na memória; 8 MiB cobrem cerca de
+   * 40 min de mensagem de voz do WhatsApp. Acima disso, só com o `ffmpeg`.
+   */
+  const APP_DECODE_MAX_BYTES = 8 * 1024 * 1024;
+  /** Maior WAV convertido aceito de volta do renderizador (≈ 2 h a 16 kHz mono). */
+  const APP_WAV_MAX_BYTES = 256 * 1024 * 1024;
+
+  /**
+   * Diz se a tela precisa converter o áudio antes de transcrever e, nesse caso,
+   * entrega os bytes dele. Só vale no desktop, sem `ffmpeg` no PATH, para um
+   * arquivo que o `whisper-cli` não lê direto (M4A, OPUS, WEBM, `.ogg` com
+   * Opus…). Nos demais casos responde `decode: false` e a fila segue como antes.
+   */
+  async function transcribePrepare(input: Input): Promise<{ decode: boolean; bytes?: Buffer }> {
+    const file = trimmed(input.file);
+    if (host.isServer || !file || !path.isAbsolute(file) || !isSupportedAudio(file)) return { decode: false };
+    if (findFfmpeg()) return { decode: false };
+    try {
+      if (!(await needsConversion(file))) return { decode: false };
+      const stat = await fs.promises.stat(file);
+      if (!stat.isFile() || stat.size > APP_DECODE_MAX_BYTES) return { decode: false };
+      return { decode: true, bytes: await fs.promises.readFile(file) };
+    } catch {
+      return { decode: false };
+    }
+  }
+
+  /**
+   * WAVs já convertidos pela tela, por caminho do áudio de origem. Só entram os
+   * que são mesmo WAV (cabeçalho RIFF/WAVE), de arquivos da própria fila.
+   */
+  function convertedWavs(input: Input, files: string[]): Map<string, Uint8Array> {
+    const out = new Map<string, Uint8Array>();
+    const raw = input.wavs;
+    if (host.isServer || !raw || typeof raw !== 'object') return out;
+    for (const file of files) {
+      const wav = toBuffer((raw as Record<string, unknown>)[file]);
+      if (!wav || wav.length < 44 || wav.length > APP_WAV_MAX_BYTES) continue;
+      if (wav.toString('latin1', 0, 4) !== 'RIFF' || wav.toString('latin1', 8, 12) !== 'WAVE') continue;
+      out.set(file, wav);
+    }
+    return out;
+  }
+
+  /**
    * Transcreve a fila de áudios com o `whisper-cli`. Nunca roda ao mesmo tempo que
    * a geração: recusa com "Aguarde a geração terminar." enquanto a trava de sessão
    * estiver ocupada (o que cobre a carga do motor e o encerramento). O progresso
@@ -975,6 +1021,7 @@ export function createCore(host: Host) {
 
     const files = normalizeAudioFiles(input);
     if (files.length === 0) throw new Error('Nada para transcrever.');
+    const wavs = convertedWavs(input, files);
 
     // Libera a GPU antes de transcrever arquivos (só vale no modo GPU): o
     // servidor do Whisper não pode segurar a VRAM enquanto o `whisper-cli` roda.
@@ -993,7 +1040,7 @@ export function createCore(host: Host) {
     transcriber = active;
     try {
       return await active.run(
-        files.map((file) => ({ file })),
+        files.map((file) => ({ file, wav: wavs.get(file) })),
         (p) => send('transcribe-progress', p),
       );
     } finally {
@@ -1251,6 +1298,7 @@ export function createCore(host: Host) {
       generate: (input) => generate(input),
       cancel: () => cancel(),
       transcribe: (input) => transcribe(input),
+      'transcribe-prepare': (input) => transcribePrepare(input),
       'transcribe-cancel': () => transcribeCancel(),
       'dictate-check': () => dictationMissing(config.whisperServer, config.whisperModel, fs.existsSync),
       'dictate-transcribe': (input) => dictateTranscribe(input),

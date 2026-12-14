@@ -51,12 +51,19 @@
     <div class="voz-row">
       <div id="engines" class="checks" role="group" aria-label="Motores"></div>
       <div class="voice-col">
-      <label class="voice-field">Voz<select id="voice"></select></label>
-    <div class="row voice-tools">
-      <button id="cv-open" type="button">Mais vozes…</button>
-      <button id="voice-rename" class="icon-button" type="button" aria-label="Renomear voz" title="Renomear voz" hidden>✎</button>
-      <button id="voice-remove" class="icon-button" type="button" aria-label="Remover voz" title="Remover voz" hidden>🗑</button>
-    </div>
+        <div class="voice-head">
+          <label for="voice">Voz</label>
+          <button id="cv-open" class="ghost-button" type="button">+ Mais vozes…</button>
+        </div>
+        <div class="voice-line">
+          <select id="voice"></select>
+          <button id="voice-rename" class="tool-button" type="button" aria-label="Renomear voz" title="Renomear voz" hidden>
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>
+          </button>
+          <button id="voice-remove" class="tool-button danger" type="button" aria-label="Remover voz" title="Remover voz" hidden>
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>
+          </button>
+        </div>
       </div>
     </div>
     <p id="engine-note" class="muted"></p>

@@ -3,6 +3,11 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [0.7.1] - 2026-12-14
+
+### Alterado
+- Seção "Voz": os botões de renomear e remover ficam ao lado da lista de vozes, na mesma altura dela e com ícones desenhados (antes eram emojis miúdos sobre o rótulo); a coluna só alarga quando esses botões aparecem; "+ Mais vozes…" vira um botão discreto na linha do rótulo.
+
 ## [0.7.0] - 2026-12-14
 
 ### Adicionado

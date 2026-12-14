@@ -342,11 +342,26 @@ button:disabled { opacity: .45; cursor: default; }
 .field-help { margin: 6px 0 0; font-size: 13px; }
 .link-button { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; font: inherit; cursor: pointer; }
 .warning-text { margin: 8px 0 0; color: var(--danger, #e5484d); font-size: 13px; }
-/* Ferramentas da voz na linha do rótulo "Voz": não somam altura à seção. */
-.voice-col { position: relative; flex: 0 0 auto; }
-.voice-tools { position: absolute; top: 0; right: 0; margin: 0; gap: 4px; flex-wrap: nowrap; }
-.voice-tools button { padding: 0 6px; font-size: 12px; line-height: 1.4; }
-.voice-tools .icon-button { font-size: 15px; }
+/* Coluna da voz: rótulo + "Mais vozes" em cima; lista + renomear/remover embaixo.
+   Sem os ícones a coluna tem os 200 px de sempre: alargá-la tira espaço dos
+   motores e o motivo de "indisponível" sob cada um quebra em mais uma linha
+   (a tela comum deixa de caber em 960x1000). Só cresce quando a voz escolhida
+   pode ser renomeada ou removida, para a lista não ficar espremida. */
+.voice-col { flex: 0 0 auto; width: 200px; }
+.voice-col:has(.tool-button:not([hidden])) { width: 284px; }
+.voice-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.voice-head label { margin-top: 0; }
+/* Sem borda nem respiro vertical: a linha do rótulo fica da altura do texto,
+   para a seção não crescer (a tela comum precisa caber em 960x1000). */
+.ghost-button { padding: 0 8px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; line-height: inherit; }
+.ghost-button:hover:not(:disabled) { background: var(--secondary); color: var(--text); filter: none; }
+.voice-line { display: flex; align-items: stretch; gap: 6px; }
+.voice-line select { flex: 1 1 auto; margin-top: 0; }
+.tool-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 36px; padding: 0; color: var(--muted); }
+.tool-button svg { display: block; }
+.tool-button:hover:not(:disabled) { color: var(--text); }
+.tool-button.danger:hover:not(:disabled) { color: var(--error); border-color: var(--error); filter: none; }
+@media (max-width: 720px) { .voice-col, .voice-col:has(.tool-button:not([hidden])) { width: 100%; } }
 .cv-filters { display: flex; flex-wrap: wrap; gap: 12px; }
 .cv-filters .voice-field { width: 180px; }
 .cv-row { display: flex; align-items: center; gap: 10px; }

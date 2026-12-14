@@ -3,7 +3,7 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [0.6.1] - 2026-12-14
 
 ### Corrigido
 - Atualização: o prazo do download do instalador deixa de ser fixo em 3 minutos e passa a crescer com o tamanho do arquivo (mínimo de cerca de 1 Mbit/s); o download só é cortado antes se ficar 60 s sem receber dados. Com o instalador acima de 600 MiB, o prazo fixo fazia a atualização falhar em conexões abaixo de ~27 Mbit/s.

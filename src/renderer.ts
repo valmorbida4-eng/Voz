@@ -210,6 +210,8 @@ let queue: QueueItem[] = [];
 let results: RunnerResult[] = [];
 let busy = false;
 let availableUpdate = false;
+/** O botão do topo abre a página da release (instalador não baixável pelo app). */
+let releaseOnTop = false;
 let pendingArgs: { engines: string[] | null; warnings: string[]; announcement?: string | null } | null = null;
 let noticeTimer: number | undefined;
 let noticeSeq = 0;
@@ -1553,6 +1555,7 @@ function renderUpdate(info: UpdateInfo | null): void {
   const status = field('update-status');
   const apply = field<HTMLButtonElement>('apply-update');
   availableUpdate = false;
+  releaseOnTop = false;
   apply.disabled = true;
   badge.hidden = true;
   if (!info) return;
@@ -1576,7 +1579,21 @@ function renderUpdate(info: UpdateInfo | null): void {
       ? 'Versão ' + info.version + ' disponível; baixe o pacote na página da release.'
       : 'Atualização automática disponível apenas no Windows.';
   } else if (info.status === 'asset_unavailable') {
-    status.textContent = 'Há uma versão nova sem pacote instalável; abra a página da release.';
+    // Há versão nova, mas o app não consegue baixar o instalador (sem pacote,
+    // sem SHA-256 ou acima do limite de tamanho). Avisa no topo e leva à
+    // página da release, para a pessoa não ficar presa na versão antiga.
+    if (info.version) {
+      top.hidden = false;
+      top.textContent = 'Baixar versão ' + info.version;
+      top.title = 'Abre a página da release ' + info.version + ' no navegador';
+      releaseOnTop = true;
+      badge.hidden = false;
+      badge.textContent = 'Nova versão disponível';
+      status.textContent = 'Versão ' + info.version
+        + ' disponível, mas o instalador não pode ser baixado por aqui; baixe na página da release.';
+    } else {
+      status.textContent = 'Há uma versão nova sem pacote instalável; abra a página da release.';
+    }
   } else if (info.status === 'no_release') {
     status.textContent = 'Nenhuma release publicada ainda.';
   } else if (info.status === 'error') {
@@ -2259,6 +2276,10 @@ function wire(): void {
   // Atalho visível no topo: abre as Configurações (onde aparece o andamento) e atualiza.
   field('update-top').addEventListener('click', () => {
     setSettingsOpen(true);
+    if (releaseOnTop) {
+      void invoke('update-open-release').catch((err) => setStatus(message(err), true));
+      return;
+    }
     void applyUpdate();
   });
   field('release-site').addEventListener('click', () => {

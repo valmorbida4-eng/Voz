@@ -10,7 +10,7 @@ const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: wait } = require('node:timers/promises');
 
-const { checksum, selectRelease, updateAsset, version } = require('../build/updates');
+const { checksum, downloadDeadline, selectRelease, stallGuard, updateAsset, version } = require('../build/updates');
 
 // --- seleção de release e asset -------------------------------------------
 
@@ -71,6 +71,44 @@ test('checksum confere o arquivo certo e recusa divergência', () => {
   assert.doesNotThrow(() => checksum(`${SHA.toUpperCase()} *${assetName}\r\n`, assetName, SHA));
   assert.throws(() => checksum(`${SHA}  outro.exe\n`, assetName, SHA), /diverge/i);
   assert.throws(() => checksum('', assetName, SHA), /diverge/i);
+});
+
+// --- prazo do download -----------------------------------------------------
+
+test('downloadDeadline mantém 3 minutos para arquivo pequeno', () => {
+  assert.equal(downloadDeadline(8192), 180_000);
+  assert.equal(downloadDeadline(0), 180_000);
+});
+
+test('downloadDeadline dá tempo ao instalador grande em conexão de 2 Mbit/s', () => {
+  // O instalador do Windows passou de 600 MiB na 0.4.2; com o prazo fixo de
+  // 3 minutos a atualização só terminava acima de ~27 Mbit/s.
+  const size = 610 * 1024 ** 2;
+  const secondsAt2Mbit = size / (2_000_000 / 8);
+  assert.ok(downloadDeadline(size) >= secondsAt2Mbit * 1000, String(downloadDeadline(size)));
+  // E não fica sem teto: o maior instalador aceito (1024 MiB) cabe em 3 horas.
+  assert.ok(downloadDeadline(1024 * 1024 ** 2) <= 3 * 3600 * 1000);
+});
+
+test('stallGuard aborta quando o download para de receber dados', async () => {
+  const guard = stallGuard(80);
+  try {
+    await wait(40);
+    guard.touch();
+    await wait(60);
+    assert.equal(guard.signal.aborted, false, 'dado recente adia o corte');
+    await wait(120);
+    assert.equal(guard.signal.aborted, true, 'sem dados pelo intervalo inteiro, corta');
+  } finally {
+    guard.clear();
+  }
+});
+
+test('stallGuard liberado não aborta depois', async () => {
+  const guard = stallGuard(30);
+  guard.clear();
+  await wait(80);
+  assert.equal(guard.signal.aborted, false);
 });
 
 test('a versão instalada vem do package.json', () => {

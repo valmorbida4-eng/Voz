@@ -169,33 +169,97 @@ export async function hashFile(file: string): Promise<string> {
   return digest.digest('hex');
 }
 
+/** Prazo mínimo de qualquer download (arquivos pequenos, como o `.sha256`). */
+const DOWNLOAD_MIN_MS = 180_000;
+/** Velocidade mínima considerada no prazo total: 128 KiB/s (cerca de 1 Mbit/s). */
+const DOWNLOAD_MIN_RATE = 128 * 1024;
+/** Tempo máximo sem receber nenhum dado antes de desistir do download. */
+const DOWNLOAD_STALL_MS = 60_000;
+
+/**
+ * Prazo total do download, em milissegundos, conforme o tamanho máximo do
+ * arquivo. Um prazo fixo de 3 minutos só servia ao instalador grande (mais de
+ * 600 MiB) em conexões acima de ~27 Mbit/s; aqui o prazo cresce com o tamanho.
+ */
+export function downloadDeadline(limit: number): number {
+  const bySize = Math.ceil(Math.max(0, limit) / DOWNLOAD_MIN_RATE) * 1000;
+  return Math.max(DOWNLOAD_MIN_MS, bySize);
+}
+
+export interface StallGuard {
+  /** Aborta quando passa o intervalo inteiro sem `touch()`. */
+  signal: AbortSignal;
+  /** Avisa que chegou dado: reinicia a contagem. */
+  touch(): void;
+  /** Encerra a vigia (sempre chamar ao terminar). */
+  clear(): void;
+}
+
+/** Vigia de download parado: corta a conexão que fica `ms` sem receber dados. */
+export function stallGuard(ms: number = DOWNLOAD_STALL_MS): StallGuard {
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (): void => {
+    timer = setTimeout(() => controller.abort(), ms);
+    timer.unref?.();
+  };
+  arm();
+  return {
+    signal: controller.signal,
+    touch() {
+      if (controller.signal.aborted) return;
+      clearTimeout(timer);
+      arm();
+    },
+    clear() {
+      clearTimeout(timer);
+    },
+  };
+}
+
 async function download(url: string, target: string, limit: number): Promise<void> {
-  const response = await fetch(url, {
-    headers: { 'User-Agent': `Voz/${version}` },
-    signal: AbortSignal.timeout(180_000),
-  });
-  if (!response.ok || !response.body) {
-    throw new Error(`Download indisponível (HTTP ${response.status}).`);
-  }
-  if (new URL(response.url).protocol !== 'https:') {
-    throw new Error('Download redirecionado para endereço inseguro.');
-  }
-  const length = Number(response.headers.get('content-length'));
-  if (length > limit) throw new Error('Download acima do limite permitido.');
-  const stream = response.body.getReader();
-  const file = await open(target, 'wx');
-  let size = 0;
+  const total = AbortSignal.timeout(downloadDeadline(limit));
+  const stall = stallGuard();
   try {
-    for (;;) {
-      const input = await stream.read();
-      if (input.done) break;
-      size += input.value.length;
-      if (size > limit) throw new Error('Download acima do limite permitido.');
-      await file.writeFile(input.value);
+    const response = await fetch(url, {
+      headers: { 'User-Agent': `Voz/${version}` },
+      signal: AbortSignal.any([total, stall.signal]),
+    });
+    if (!response.ok || !response.body) {
+      throw new Error(`Download indisponível (HTTP ${response.status}).`);
     }
+    if (new URL(response.url).protocol !== 'https:') {
+      throw new Error('Download redirecionado para endereço inseguro.');
+    }
+    const length = Number(response.headers.get('content-length'));
+    if (length > limit) throw new Error('Download acima do limite permitido.');
+    const stream = response.body.getReader();
+    const file = await open(target, 'wx');
+    let size = 0;
+    try {
+      for (;;) {
+        const input = await stream.read();
+        if (input.done) break;
+        stall.touch();
+        size += input.value.length;
+        if (size > limit) throw new Error('Download acima do limite permitido.');
+        await file.writeFile(input.value);
+      }
+    } finally {
+      await file.close();
+      await stream.cancel().catch(() => undefined);
+    }
+  } catch (error) {
+    // As mensagens de aborto do fetch vêm em inglês; aqui vai a causa em pt-BR.
+    if (stall.signal.aborted) {
+      throw new Error('O download parou de receber dados. Verifique a conexão e tente de novo.');
+    }
+    if (total.aborted) {
+      throw new Error('O download demorou mais que o prazo. Baixe o instalador pela página da release.');
+    }
+    throw error;
   } finally {
-    await file.close();
-    await stream.cancel().catch(() => undefined);
+    stall.clear();
   }
 }
 

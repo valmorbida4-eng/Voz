@@ -6,7 +6,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versiona
 ## [0.7.1] - 2026-12-14
 
 ### Alterado
-- Seção "Voz": os botões de renomear e remover ficam ao lado da lista de vozes, na mesma altura dela e com ícones desenhados (antes eram emojis miúdos sobre o rótulo); "+ Mais vozes…" vira um botão discreto na linha do rótulo.
+- Seção "Voz": os botões de renomear e remover ficam ao lado da lista de vozes, na mesma altura dela e com ícones desenhados (antes eram emojis miúdos sobre o rótulo); a coluna só alarga quando esses botões aparecem; "+ Mais vozes…" vira um botão discreto na linha do rótulo.
 
 ## [0.7.0] - 2026-12-14
 

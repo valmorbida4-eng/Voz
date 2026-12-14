@@ -3,6 +3,12 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [0.6.1] - 2026-12-14
+
+### Corrigido
+- Atualização: o prazo do download do instalador deixa de ser fixo em 3 minutos e passa a crescer com o tamanho do arquivo (mínimo de cerca de 1 Mbit/s); o download só é cortado antes se ficar 60 s sem receber dados. Com o instalador acima de 600 MiB, o prazo fixo fazia a atualização falhar em conexões abaixo de ~27 Mbit/s.
+- Atualização: quando há versão nova mas o instalador não pode ser baixado pelo app (sem pacote, sem SHA-256 ou acima do limite de tamanho), o topo mostra "Baixar versão X" e abre a página da release. Antes o aviso ficava só dentro das Configurações, e quem estava na 0.4.1 não via que a 0.4.2 em diante existia.
+
 ## [0.6.0] - 2026-12-12
 
 ### Adicionado

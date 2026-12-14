@@ -79,6 +79,15 @@ require("../build/main.js");
     await waitFor("document.querySelector('#update-top').hidden === false && document.querySelector('#update-top').textContent === 'Atualizar para 9.9.9'");
     window.webContents.send('update', { status: 'current', current: '0.0.1', url: '' });
     await waitFor("document.querySelector('#update-top').hidden === true");
+    // Versão nova cujo instalador não pode ser baixado pelo app: o topo também
+    // avisa (e leva à página da release), em vez de ficar calado.
+    window.webContents.send('update', { status: 'asset_unavailable', current: '0.0.1', version: '9.9.9', tag: 'v9.9.9', url: 'https://github.com/valmorbida4-eng/Voz/releases/tag/v9.9.9' });
+    await waitFor("document.querySelector('#update-top').hidden === false && document.querySelector('#update-top').textContent === 'Baixar versão 9.9.9'");
+    assert.equal(await execute("document.querySelector('#update-badge').hidden"), false);
+    assert.equal(await execute("document.querySelector('#apply-update').disabled"), true);
+    assert.ok(await execute("document.querySelector('#update-status').textContent.includes('página da release')"));
+    window.webContents.send('update', { status: 'current', current: '0.0.1', url: '' });
+    await waitFor("document.querySelector('#update-top').hidden === true");
 
     // Seção 2: a linha de memória existe e é mostrada mesmo sem VRAM medida.
     assert.ok(await execute("document.querySelector('#memory-line').textContent.startsWith('Memória:')"));

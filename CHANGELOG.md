@@ -3,7 +3,7 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [0.7.2] - 2026-12-14
 
 ### Corrigido
 - Transcrever: mensagem de voz do WhatsApp (`.ogg` com Opus) falhava com "whisper-cli terminou com código 11", porque todo `.ogg` ia direto ao `whisper-cli`, que só lê Ogg Vorbis. O codec agora é reconhecido pelo conteúdo do arquivo.

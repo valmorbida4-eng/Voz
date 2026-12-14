@@ -345,11 +345,13 @@ button:disabled { opacity: .45; cursor: default; }
 /* Coluna da voz: rótulo + "Mais vozes" em cima; lista + renomear/remover embaixo.
    A largura é fixa: quando os dois ícones somem, a lista ocupa o lugar deles. */
 .voice-col { flex: 0 0 auto; width: 290px; }
-.voice-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.voice-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .voice-head label { margin-top: 0; }
-.ghost-button { padding: 1px 8px; border-color: transparent; background: none; color: var(--muted); font-size: 13px; line-height: 1.5; }
+/* Sem borda nem respiro vertical: a linha do rótulo fica da altura do texto,
+   para a seção não crescer (a tela comum precisa caber em 960x1000). */
+.ghost-button { padding: 0 8px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; line-height: inherit; }
 .ghost-button:hover:not(:disabled) { background: var(--secondary); color: var(--text); filter: none; }
-.voice-line { display: flex; align-items: stretch; gap: 6px; margin-top: 2px; }
+.voice-line { display: flex; align-items: stretch; gap: 6px; }
 .voice-line select { flex: 1 1 auto; margin-top: 0; }
 .tool-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 36px; padding: 0; color: var(--muted); }
 .tool-button svg { display: block; }

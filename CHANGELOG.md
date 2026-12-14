@@ -5,6 +5,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versiona
 
 ## [Não lançado]
 
+### Adicionado
+- "Mais vozes…": link e instruções de onde baixar as gravações do Common Voice (página oficial da Mozilla, pacote de português do Brasil com cerca de 120 MB). Aparecem nas Configurações, no aviso de arquivo não encontrado e no README.
+
 ### Corrigido
 - "Mais vozes…": aceita o corpus completo do Common Voice baixado da Mozilla (`cv-corpus-<versão>-pt.tar.gz`, cerca de 5 GB). Antes o `train.tsv` só era achado na pasta `pt-BR` ou um nível abaixo da raiz, e o corpus completo o traz dois níveis abaixo; a tela terminava em "não contém train.tsv" depois de extrair tudo.
 - "Mais vozes…": de arquivos com 1 GiB ou mais, o Voz extrai só o `train.tsv` e os trechos listados nele, com um leitor próprio de `.tar.gz`, em vez de extrair os ~200 mil arquivos com o `tar` do sistema. Se o leitor não entender o arquivo, cai na extração completa de antes.

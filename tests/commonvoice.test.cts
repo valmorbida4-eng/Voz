@@ -371,3 +371,14 @@ test('ensureExtracted cai na extração completa se a seletiva não conseguir le
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- onde baixar -----------------------------------------------------------
+
+test('os links de download do Common Voice são páginas oficiais da Mozilla (https)', () => {
+  const { COMMON_VOICE_DOWNLOADS } = require('../build/commonvoice');
+  assert.match(COMMON_VOICE_DOWNLOADS.ptBR, /^https:\/\/mozilladatacollective\.com\/datasets\/[a-z0-9]+$/);
+  assert.match(COMMON_VOICE_DOWNLOADS.all, /^https:\/\/commonvoice\.mozilla\.org\/pt\/datasets$/);
+  const { CHANNELS, DESKTOP_ONLY_CHANNELS } = require('../build/channels');
+  assert.ok(CHANNELS.includes('open-cv-download'));
+  assert.ok(DESKTOP_ONLY_CHANNELS.includes('open-cv-download'));
+});

@@ -2273,6 +2273,11 @@ function wire(): void {
   field('apply-update').addEventListener('click', () => void applyUpdate());
   field('download-whisper-server').addEventListener('click', () => void invoke('open-whisper-download', { item: 'server' }));
   field('download-whisper-model').addEventListener('click', () => void invoke('open-whisper-download', { item: 'model' }));
+  for (const id of ['download-cv', 'cv-error-download']) {
+    field(id).addEventListener('click', () => {
+      void invoke('open-cv-download', { item: 'pt-BR' }).catch((err) => setStatus(message(err), true));
+    });
+  }
   // Atalho visível no topo: abre as Configurações (onde aparece o andamento) e atualiza.
   field('update-top').addEventListener('click', () => {
     setSettingsOpen(true);

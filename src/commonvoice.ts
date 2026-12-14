@@ -3,6 +3,17 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
 
+/**
+ * Onde baixar o Common Voice (o Voz não distribui as gravações). Páginas
+ * oficiais da Mozilla; o download é feito pela pessoa, no navegador.
+ */
+export const COMMON_VOICE_DOWNLOADS = {
+  /** Pacote só de português do Brasil (~120 MB, CC0): o indicado para o Voz. */
+  ptBR: 'https://mozilladatacollective.com/datasets/cmruxo9ew00d3md07veethj6k',
+  /** Todos os conjuntos do Common Voice (inclui o corpus completo, ~5 GB). */
+  all: 'https://commonvoice.mozilla.org/pt/datasets',
+} as const;
+
 /** Um locutor do Common Voice com seus trechos. */
 export interface CvSpeaker {
   /** 12 primeiros caracteres hex do `client_id`. */

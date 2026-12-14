@@ -67,6 +67,19 @@ Na tela:
 - **Mais vozes…:** abre o arquivo do Common Voice indicado nas Configurações
   (`.tar.gz`), filtra pessoas por sexo, sotaque e idade, toca uma amostra e
   adiciona a voz em `extras/` (cerca de 10 s, decodificada no próprio Voz).
+  As gravações **não vêm com o Voz**; baixe-as da Mozilla:
+  1. Abra
+     [Common Voice Scripted Speech – Brazilian Portuguese](https://mozilladatacollective.com/datasets/cmruxo9ew00d3md07veethj6k)
+     no Mozilla Data Collective (cerca de 120 MB, licença CC0) e clique em
+     **Baixar**; o site pode pedir uma conta gratuita. Ao baixar, você
+     concorda em não tentar identificar quem gravou.
+  2. Guarde o `.tar.gz` **sem descompactar** e indique-o em Configurações →
+     "Arquivo do Common Voice". O botão "Abrir a página de download" e o
+     aviso de "Mais vozes…" levam à mesma página.
+  3. O corpus completo em português (`cv-corpus-<versão>-pt.tar.gz`, cerca
+     de 5 GB, na [lista de conjuntos](https://commonvoice.mozilla.org/pt/datasets))
+     também serve: dele o Voz extrai só o `train.tsv` e os trechos listados
+     ali (cerca de 620 MiB).
   Vozes extras podem ser renomeadas (✎) e removidas (🗑).
 - **Memória:** a seção Voz traz a linha "Memória: RAM livre X de Y GB; VRAM
   livre X de Y GB". Ao marcar um motor (e ao abrir), a Voz compara a memória

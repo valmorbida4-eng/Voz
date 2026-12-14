@@ -119,6 +119,7 @@ require("../build/main.js");
     if (cvHasArchive) assert.ok(Array.isArray(cvIndex.data.speakers));
     else assert.ok(String(cvIndex.data.error).includes("Common Voice"), "erro do cv-index: " + cvIndex.data.error);
     assert.equal(await execute("document.querySelector('#cfg-cv-archive') !== null && document.querySelector('#pick-cv-archive') !== null"), true);
+    assert.ok(await execute("document.querySelector('#download-cv').closest('p').textContent.includes('Brazilian Portuguese')"));
     assert.equal(await execute("document.querySelector('#voice-rename').hidden && document.querySelector('#voice-remove').hidden"), true);
     await execute("document.querySelector('#cv-open').click()");
     await waitFor("document.querySelector('#cv-browser').open === true");
@@ -128,6 +129,8 @@ require("../build/main.js");
     } else {
       await waitFor("document.querySelector('#cv-error').hidden === false");
       assert.ok(await execute("document.querySelector('#cv-error-text').textContent.includes('Common Voice')"));
+      // Sem o arquivo, a tela diz onde baixar (página da Mozilla).
+      assert.equal(await execute("document.querySelector('#cv-error-download').hidden"), false);
     }
     await execute("document.querySelector('#cv-close').click()");
     await waitFor("document.querySelector('#cv-browser').open === false");

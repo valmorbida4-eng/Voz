@@ -6,7 +6,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { parseTrainTsv, ensureExtracted } = require('../build/commonvoice');
+const zlib = require('node:zlib');
+
+const { parseTrainTsv, ensureExtracted, extractSelected } = require('../build/commonvoice');
 
 const fixture = fs.readFileSync(path.join(__dirname, 'fixtures', 'cv-train.tsv'), 'utf8');
 
@@ -256,4 +258,127 @@ test('ensureExtracted falha em pt-BR sem train.tsv, sem arquivo ou com erro do t
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- corpus completo (pasta mais funda e extração seletiva) ----------------
+
+/** Monta um membro de arquivo tar (cabeçalho ustar de 512 bytes + dados). */
+function tarEntry(name, data) {
+  const body = Buffer.from(data);
+  const header = Buffer.alloc(512);
+  header.write(name, 0, 100, 'utf8');
+  header.write('0000644\0', 100, 8, 'ascii');
+  header.write(body.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii');
+  header.write('0', 156, 1, 'ascii');
+  header.write('ustar\0', 257, 6, 'ascii');
+  const pad = Buffer.alloc((512 - (body.length % 512)) % 512);
+  return Buffer.concat([header, body, pad]);
+}
+
+function tarGz(entries) {
+  const parts = Object.entries(entries).map(([name, data]) => tarEntry(name, data));
+  return zlib.gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]));
+}
+
+const TAB = String.fromCharCode(9);
+const NL = String.fromCharCode(10);
+const TRAIN = [
+  ['client_id', 'path', 'sentence'].join(TAB),
+  ['a'.repeat(128), 'a.mp3', 'frase a'].join(TAB),
+  ['b'.repeat(128), 'b.mp3', 'frase b'].join(TAB),
+].join(NL) + NL;
+
+function corpusCompleto() {
+  return tarGz({
+    'corpus-1.0/pt/validated.tsv': 'muito maior que o train',
+    'corpus-1.0/pt/clips/a.mp3': 'AAA',
+    'corpus-1.0/pt/clips/fora-do-train.mp3': 'XXXX',
+    'corpus-1.0/pt/train.tsv': TRAIN,
+    'corpus-1.0/pt/clips/b.mp3': 'BB',
+  });
+}
+
+const tarProibido = async () => {
+  throw new Error('o tar não deveria ser chamado');
+};
+
+test('ensureExtracted acha o train.tsv dois níveis abaixo (corpus completo)', async () => {
+  const dir = tmp();
+  try {
+    const archive = path.join(dir, 'a.tar.gz');
+    fs.writeFileSync(archive, 'dados');
+    const cache = path.join(dir, 'cache');
+    const r = await ensureExtracted(archive, cache, fakeRun([], path.join('cv-corpus-27.0', 'pt')));
+    assert.strictEqual(r, path.join(cache, 'cv-corpus-27.0', 'pt'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('extractSelected grava só os membros pedidos e recusa caminho fora do destino', async () => {
+  const dir = tmp();
+  try {
+    const archive = path.join(dir, 'a.tar.gz');
+    fs.writeFileSync(archive, tarGz({
+      'x/um.txt': 'um',
+      '../fora.txt': 'fora',
+      './x/dois.txt': 'dois',
+      'x/tres.txt': 'tres',
+    }));
+    const dest = path.join(dir, 'dest');
+    fs.mkdirSync(dest);
+    const count = await extractSelected(archive, dest, (name) => !name.endsWith('tres.txt'));
+    assert.strictEqual(count, 2);
+    assert.strictEqual(fs.readFileSync(path.join(dest, 'x', 'um.txt'), 'utf8'), 'um');
+    assert.strictEqual(fs.readFileSync(path.join(dest, 'x', 'dois.txt'), 'utf8'), 'dois');
+    assert.ok(!fs.existsSync(path.join(dest, 'x', 'tres.txt')));
+    assert.ok(!fs.existsSync(path.join(dir, 'fora.txt')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureExtracted em arquivo grande extrai só o train.tsv e os trechos dele', async () => {
+  const dir = tmp();
+  try {
+    const archive = path.join(dir, 'a.tar.gz');
+    fs.writeFileSync(archive, corpusCompleto());
+    const cache = path.join(dir, 'cache');
+    // Limite 0: trata o arquivo de teste como "grande" (extração seletiva).
+    const r = await ensureExtracted(archive, cache, tarProibido, 0);
+    assert.strictEqual(r, path.join(cache, 'corpus-1.0', 'pt'));
+    assert.strictEqual(fs.readFileSync(path.join(r, 'train.tsv'), 'utf8'), TRAIN);
+    assert.deepStrictEqual(fs.readdirSync(path.join(r, 'clips')).sort(), ['a.mp3', 'b.mp3']);
+    assert.ok(!fs.existsSync(path.join(r, 'validated.tsv')));
+    // Segunda chamada reaproveita o que já foi extraído.
+    assert.strictEqual(await ensureExtracted(archive, cache, tarProibido, 0), r);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureExtracted cai na extração completa se a seletiva não conseguir ler o arquivo', async () => {
+  const dir = tmp();
+  try {
+    const archive = path.join(dir, 'a.tar.gz');
+    fs.writeFileSync(archive, 'isto não é gzip');
+    const cache = path.join(dir, 'cache');
+    const calls: { cmd: string; args: string[] }[] = [];
+    const r = await ensureExtracted(archive, cache, fakeRun(calls), 0);
+    assert.strictEqual(r, path.join(cache, 'pt-BR'));
+    assert.strictEqual(calls.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- onde baixar -----------------------------------------------------------
+
+test('os links de download do Common Voice são páginas oficiais da Mozilla (https)', () => {
+  const { COMMON_VOICE_DOWNLOADS } = require('../build/commonvoice');
+  assert.match(COMMON_VOICE_DOWNLOADS.ptBR, /^https:\/\/mozilladatacollective\.com\/datasets\/[a-z0-9]+$/);
+  assert.match(COMMON_VOICE_DOWNLOADS.all, /^https:\/\/commonvoice\.mozilla\.org\/pt\/datasets$/);
+  const { CHANNELS, DESKTOP_ONLY_CHANNELS } = require('../build/channels');
+  assert.ok(CHANNELS.includes('open-cv-download'));
+  assert.ok(DESKTOP_ONLY_CHANNELS.includes('open-cv-download'));
 });

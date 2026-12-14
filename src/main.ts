@@ -15,6 +15,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createCore, mergeHandlers, type Host, type Input } from './core';
 import { parseArgs, type ParsedArgs } from './args';
 import { WHISPER_DOWNLOADS } from './whisper';
+import { COMMON_VOICE_DOWNLOADS } from './commonvoice';
 import { pasteText, type ExecFileFn } from './paste';
 import { outDirOk, trimmed } from './config';
 import {
@@ -459,6 +460,10 @@ function desktopHandlers(): Record<string, (input: Input) => unknown> {
     'choose-out-dir': () => chooseOutDir(),
     'open-whisper-download': (input) => {
       const url = input.item === 'model' ? WHISPER_DOWNLOADS.model : WHISPER_DOWNLOADS.server;
+      void shell.openExternal(url);
+    },
+    'open-cv-download': (input) => {
+      const url = input.item === 'all' ? COMMON_VOICE_DOWNLOADS.all : COMMON_VOICE_DOWNLOADS.ptBR;
       void shell.openExternal(url);
     },
     'dictate-state': (input) => dictateState(input),

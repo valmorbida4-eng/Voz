@@ -174,6 +174,7 @@
       <div class="field">
         <label for="cfg-cv-archive">Arquivo do Common Voice (.tar.gz)</label>
         <div class="field-row"><input id="cfg-cv-archive" spellcheck="false" readonly><button id="pick-cv-archive" type="button">Selecionar</button></div>
+        <p class="muted field-help">As gravações não vêm com o Voz. Baixe da Mozilla o pacote <strong>Common Voice Scripted Speech – Brazilian Portuguese</strong> (cerca de 120 MB, licença CC0) e selecione aqui o <code>.tar.gz</code>, sem descompactar; o corpus completo em português (cerca de 5 GB) também serve. Ao baixar, você concorda em não tentar identificar quem gravou. <button id="download-cv" class="link-button" type="button" data-desktop-only>Abrir a página de download</button></p>
       </div>
       <h3 class="subsection">Transcrição</h3>
       <div class="field">
@@ -232,7 +233,7 @@
         <label class="voice-field">Idade<select id="cv-age"></select></label>
       </div>
       <p id="cv-status" class="muted" role="status"></p>
-      <p id="cv-error" class="warning-text" role="alert" hidden><span id="cv-error-text"></span> <button id="cv-error-settings" class="link-button" type="button">Abrir Configurações</button></p>
+      <p id="cv-error" class="warning-text" role="alert" hidden><span id="cv-error-text"></span> <button id="cv-error-settings" class="link-button" type="button">Abrir Configurações</button> <button id="cv-error-download" class="link-button" type="button" data-desktop-only>Onde baixar (Mozilla)</button></p>
       <ul id="cv-list" class="results cv-list"></ul>
     </div>
 </dialog>

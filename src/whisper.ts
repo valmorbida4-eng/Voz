@@ -69,6 +69,23 @@ export function needsFfmpeg(file: string): boolean {
   return FFMPEG_EXTS.includes(ext(file));
 }
 
+/**
+ * `true` quando o começo do arquivo é um Ogg com codec **Opus** (o formato das
+ * mensagens de voz do WhatsApp, que chegam como `.ogg`). O `whisper-cli` só lê
+ * Ogg Vorbis: Opus precisa de conversão, mesmo com a extensão `.ogg`.
+ *
+ * A primeira página do Ogg tem 27 bytes de cabeçalho, a tabela de segmentos
+ * (o byte 26 diz quantos) e então o pacote do codec, que no Opus começa com
+ * `OpusHead`. Bastam os primeiros 64 bytes do arquivo.
+ */
+export function isOggOpus(head: Uint8Array): boolean {
+  const ascii = (start: number, length: number): string =>
+    String.fromCharCode(...head.subarray(start, start + length));
+  if (head.length < 28 || ascii(0, 4) !== 'OggS') return false;
+  const packet = 27 + head[26];
+  return ascii(packet, 8) === 'OpusHead';
+}
+
 /** `true` quando a extensão é de áudio conhecido (direto ou via `ffmpeg`). */
 export function isSupportedAudio(file: string): boolean {
   const e = ext(file);

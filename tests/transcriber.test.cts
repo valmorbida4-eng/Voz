@@ -195,6 +195,65 @@ test('.m4a sem ffmpeg devolve o aviso e não chama o whisper-cli', async (t) => 
   assert.strictEqual(fs.existsSync(path.join(dir, 'saida', 'gravacao.txt')), false);
 });
 
+/** Primeira página de um Ogg com o codec indicado ("OpusHead" ou "\x01vorbis"). */
+function oggHead(codec) {
+  const page = Buffer.alloc(27 + 1 + 19);
+  page.write('OggS', 0, 'latin1');
+  page[26] = 1; // um segmento
+  page[27] = 19; // tamanho do segmento
+  page.write(codec, 28, 'latin1');
+  return page;
+}
+
+test('.ogg com Opus (WhatsApp) sem ffmpeg devolve o aviso e não chama o whisper-cli', async (t) => {
+  const dir = tempDir(t);
+  const source = path.join(dir, 'WhatsApp Ptt.ogg');
+  fs.writeFileSync(source, oggHead('OpusHead'));
+  const transcriber = makeTranscriber(dir, { ffmpeg: null });
+
+  const results = await transcriber.run([{ file: source }], () => {});
+
+  assert.strictEqual(results[0].error, 'Formato não suportado sem o ffmpeg');
+  assert.strictEqual(fs.existsSync(path.join(dir, 'saida', 'WhatsApp Ptt.txt')), false);
+});
+
+test('.ogg com Vorbis continua indo direto ao whisper-cli', async (t) => {
+  const dir = tempDir(t);
+  const source = path.join(dir, 'musica.ogg');
+  fs.writeFileSync(source, oggHead('\x01vorbis'));
+  const transcriber = makeTranscriber(dir, { ffmpeg: null });
+
+  const results = await transcriber.run([{ file: source }], () => {});
+
+  assert.strictEqual(results[0].error, undefined);
+  assert.ok(results[0].text);
+});
+
+test('áudio já convertido pelo app vai ao whisper-cli como WAV temporário', async (t) => {
+  const dir = tempDir(t);
+  const source = path.join(dir, 'WhatsApp Ptt.ogg');
+  fs.writeFileSync(source, oggHead('OpusHead'));
+  const wav = new Uint8Array(Buffer.from('RIFF....WAVEfmt conteudo'));
+  let seen: any = null;
+  const spy = (exe, args, options) => {
+    const input = args[args.indexOf('-f') + 1];
+    seen = { input, bytes: fs.readFileSync(input) };
+    return fakeSpawn()(exe, args, options);
+  };
+  const transcriber = makeTranscriber(dir, { ffmpeg: null, spawn: spy });
+
+  const results = await transcriber.run([{ file: source, wav }], () => {});
+
+  assert.strictEqual(results[0].error, undefined);
+  assert.notStrictEqual(seen.input, source);
+  assert.match(seen.input, /\.wav$/);
+  assert.deepStrictEqual(new Uint8Array(seen.bytes), wav);
+  // O temporário some e a saída leva o nome do áudio de origem.
+  assert.strictEqual(fs.existsSync(seen.input), false);
+  assert.strictEqual(results[0].file, source);
+  assert.strictEqual(path.basename(results[0].txt), 'WhatsApp Ptt.txt');
+});
+
 test('formato não suportado devolve erro', async (t) => {
   const dir = tempDir(t);
   const source = touch(path.join(dir, 'notas.txt'));

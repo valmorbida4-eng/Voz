@@ -991,6 +991,32 @@ function setTranscribing(next: boolean): void {
   updateDictateButtons();
 }
 
+/**
+ * Converte na própria tela os áudios que o `whisper-cli` não lê e que não têm
+ * `ffmpeg` para converter (mensagem de voz do WhatsApp em `.ogg` com Opus, M4A,
+ * WEBM…). O processo principal diz quais precisam e entrega os bytes; aqui o
+ * Chromium decodifica e devolve um WAV 16 kHz mono por arquivo. Se algo falhar,
+ * o arquivo segue sem conversão e o erro de formato aparece no resultado dele.
+ */
+async function convertForWhisper(files: string[]): Promise<Record<string, Uint8Array>> {
+  const wavs: Record<string, Uint8Array> = {};
+  const g = globalThis as any;
+  for (const file of files) {
+    try {
+      const prep = await invoke<{ decode: boolean; bytes?: Uint8Array }>('transcribe-prepare', { file });
+      if (!prep?.decode || !prep.bytes) continue;
+      field('transcribe-progress').textContent = 'Convertendo ' + baseName(file) + '…';
+      const bytes = prep.bytes;
+      const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      const pcm = (await g.decodeToMono(buf, 16000)) as Float32Array;
+      wavs[file] = g.encodeWavPcm16(pcm, 16000) as Uint8Array;
+    } catch {
+      // Sem conversão: o processo principal informa o motivo no resultado.
+    }
+  }
+  return wavs;
+}
+
 /** Roda a transcrição para `files`; a fila da aba nunca é alterada aqui. */
 async function runTranscription(files: string[]): Promise<void> {
   if (transcribing || busy || dictationActive()) return;
@@ -1000,7 +1026,9 @@ async function runTranscription(files: string[]): Promise<void> {
   field('transcribe-progress').textContent = '';
   setTranscribing(true);
   try {
-    const got = await invoke<TranscribeResultInfo[]>('transcribe', { files });
+    const wavs = await convertForWhisper(files);
+    field('transcribe-progress').textContent = '';
+    const got = await invoke<TranscribeResultInfo[]>('transcribe', { files, wavs });
     transcripts = got;
     renderTranscripts();
     const falhas = got.filter((item) => item.error);

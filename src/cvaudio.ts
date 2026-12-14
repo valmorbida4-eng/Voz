@@ -47,13 +47,16 @@ function encodeWav16(pcm: Float32Array, rate: number): ArrayBuffer {
   return wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength) as ArrayBuffer;
 }
 
-/** Decodifica um arquivo de áudio qualquer para PCM mono a 24 kHz. */
-async function decodeToMono24k(buf: ArrayBuffer): Promise<Float32Array> {
+/**
+ * Decodifica um arquivo de áudio qualquer (o que o Chromium entende: MP3, Ogg
+ * Vorbis/Opus, M4A/AAC, WEBM, FLAC, WAV) para PCM mono na taxa pedida.
+ */
+async function decodeToMono(buf: ArrayBuffer, rate: number): Promise<Float32Array> {
   const ctx = new AudioContext();
   try {
     const decoded = await ctx.decodeAudioData(buf.slice(0));
-    const length = Math.max(1, Math.ceil(decoded.duration * CLONE_SAMPLE_RATE));
-    const offline = new OfflineAudioContext(1, length, CLONE_SAMPLE_RATE);
+    const length = Math.max(1, Math.ceil(decoded.duration * rate));
+    const offline = new OfflineAudioContext(1, length, rate);
     const source = offline.createBufferSource();
     source.buffer = decoded;
     source.connect(offline.destination);
@@ -65,4 +68,9 @@ async function decodeToMono24k(buf: ArrayBuffer): Promise<Float32Array> {
   }
 }
 
-Object.assign(globalThis, { pickClips, joinPcm, encodeWav16, decodeToMono24k, CLONE_SAMPLE_RATE });
+/** Decodifica um arquivo de áudio qualquer para PCM mono a 24 kHz. */
+function decodeToMono24k(buf: ArrayBuffer): Promise<Float32Array> {
+  return decodeToMono(buf, CLONE_SAMPLE_RATE);
+}
+
+Object.assign(globalThis, { pickClips, joinPcm, encodeWav16, decodeToMono, decodeToMono24k, CLONE_SAMPLE_RATE });

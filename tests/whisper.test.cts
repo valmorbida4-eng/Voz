@@ -145,3 +145,20 @@ test('withBundledWhisper usa o embutido e preserva caminhos válidos', () => {
   assert.deepEqual(withBundledWhisper(fresh, null, has(all)), fresh);
   assert.deepEqual(withBundledWhisper(fresh, b, has([b.exe])), fresh, 'embutido incompleto não é usado');
 });
+
+test('isOggOpus reconhece o Ogg com Opus (WhatsApp) pelo conteúdo', () => {
+  const { isOggOpus } = require('../build/whisper');
+  const page = (codec: string, segments = 1) => {
+    const buf = Buffer.alloc(27 + segments + 19);
+    buf.write('OggS', 0, 'latin1');
+    buf[26] = segments;
+    buf.write(codec, 27 + segments, 'latin1');
+    return new Uint8Array(buf);
+  };
+  assert.strictEqual(isOggOpus(page('OpusHead')), true);
+  // A tabela de segmentos desloca o pacote: a posição vem do byte 26.
+  assert.strictEqual(isOggOpus(page('OpusHead', 3)), true);
+  assert.strictEqual(isOggOpus(page('\x01vorbis')), false);
+  assert.strictEqual(isOggOpus(new Uint8Array(Buffer.from('RIFF....WAVEfmt OpusHead....'))), false);
+  assert.strictEqual(isOggOpus(new Uint8Array(0)), false);
+});

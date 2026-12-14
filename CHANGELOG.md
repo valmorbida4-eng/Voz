@@ -3,7 +3,7 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [0.7.0] - 2026-12-14
 
 ### Adicionado
 - "Mais vozes…": link e instruções de onde baixar as gravações do Common Voice (página oficial da Mozilla, pacote de português do Brasil com cerca de 120 MB). Aparecem nas Configurações, no aviso de arquivo não encontrado e no README.

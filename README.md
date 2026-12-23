@@ -364,13 +364,13 @@ própria, marcada como pré-release para não virar a "Latest" nem confundir a
 atualização automática:
 
 ```powershell
-gh release create videos-ajuda-0.7.2 --prerelease --title "Vídeos de ajuda (v0.7.2)" --notes "Vídeos de ajuda do Voz. Não é uma versão do programa." video.mp4 video-legendado.mp4
+gh release create videos-ajuda-0.8.0 --prerelease --title "Vídeos de ajuda (v0.8.0)" --notes "Vídeos de ajuda do Voz. Não é uma versão do programa." video.mp4 video-legendado.mp4
 ```
 
 Depois acrescente a entrada em [docs/help-videos.json](docs/help-videos.json)
 (`version` é a versão do Voz mostrada no vídeo) e leve para a `main`: o Voz lê
 a lista de lá, sem precisar de versão nova. Publique a release antes da lista.
-Para trocar um lote já publicado, use outra tag, como `videos-ajuda-0.7.2-1`.
+Para trocar um lote já publicado, use outra tag, como `videos-ajuda-0.8.0-1`.
 
 ## Desvios do padrão
 

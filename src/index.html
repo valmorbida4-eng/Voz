@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; media-src blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; media-src blob: https://github.com https://release-assets.githubusercontent.com https://objects.githubusercontent.com; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Voz</title>
   <link rel="stylesheet" href="style.css">
@@ -12,6 +12,7 @@
   <div class="brand"><img class="brand-logo" src="assets/logo.svg" width="28" height="28" alt=""><span class="brand-name">Voz</span><span id="app-version" class="app-version"></span></div>
   <button id="update-top" class="update-top" type="button" hidden></button>
   <span id="voice-status" class="pill voice-pill" data-state="ready" role="status">Pronto</span>
+  <button id="open-videos" class="ghost-button videos-button" type="button" data-desktop-only>Vídeos de ajuda</button>
   <button id="open-settings" class="icon-button" type="button" aria-label="Abrir configurações" title="Configurações">⚙</button>
   <div class="theme-menu">
     <button id="theme-toggle" class="theme-button" type="button" title="Tema" aria-label="Tema" aria-expanded="false" aria-controls="theme-panel">
@@ -225,6 +226,20 @@
       <div class="actions end">
         <button id="save-config" class="primary" type="button">Salvar configurações</button>
       </div>
+    </div>
+</dialog>
+
+<dialog id="videos-dialog" class="settings-dialog" closedby="any" aria-labelledby="videos-title">
+    <div class="overlay-head">
+      <h2 id="videos-title">Vídeos de ajuda</h2>
+      <button id="videos-close" type="button">Voltar</button>
+    </div>
+    <div class="overlay-body">
+      <p id="videos-status" class="muted" role="status"></p>
+      <p id="videos-error" class="warning-text" role="alert" hidden><span id="videos-error-text"></span> <button id="videos-retry" class="link-button" type="button">Tentar de novo</button></p>
+      <ul id="videos-list" class="results"></ul>
+      <video id="videos-player" class="videos-player" controls preload="none" hidden></video>
+      <div class="actions end"><button id="videos-download" type="button" hidden>Baixar vídeo</button></div>
     </div>
 </dialog>
 

@@ -42,7 +42,7 @@ dependências npm de produção.
 
 | Sistema | Pacote | Arquitetura |
 | --- | --- | --- |
-| Windows | `Voz-Setup-0.7.2-win-x64.exe` | x64 |
+| Windows | `Voz-Setup-0.8.0-win-x64.exe` | x64 |
 | Linux | AppImage, DEB ou RPM | x64 e ARM64 |
 
 No Windows, abra o instalador e use o menu Iniciar ou o atalho. No Linux,
@@ -94,6 +94,9 @@ Na tela:
   concluídos. A estimativa usa o RTF típico de cada motor, somado na
   sequência.
 - **Resultado:** player embutido e **Salvar WAV…**.
+- **Vídeos de ajuda** (no topo): lista os vídeos publicados e os toca na
+  própria janela; precisa de internet. "Baixar vídeo" abre o arquivo no
+  navegador. No modo servidor o botão não aparece.
 - **Configurações** (recolhível): caminhos do Higgs, do Python e do Whisper,
   pasta de saída e a verificação de atualizações.
 
@@ -353,6 +356,21 @@ de renderização fica isolado e pede operações específicas ao processo
 principal. Consulte [Segurança e privacidade](SECURITY.md) e os desenhos em
 [docs/2026-12-05-voz-design.md](docs/2026-12-05-voz-design.md) e
 [docs/2026-12-06-motores-design.md](docs/2026-12-06-motores-design.md).
+
+### Publicar um vídeo de ajuda
+
+Os vídeos não entram no instalador nem no Git. Cada lote fica numa release
+própria, marcada como pré-release para não virar a "Latest" nem confundir a
+atualização automática:
+
+```powershell
+gh release create videos-ajuda-0.7.2 --prerelease --title "Vídeos de ajuda (v0.7.2)" --notes "Vídeos de ajuda do Voz. Não é uma versão do programa." video.mp4 video-legendado.mp4
+```
+
+Depois acrescente a entrada em [docs/help-videos.json](docs/help-videos.json)
+(`version` é a versão do Voz mostrada no vídeo) e leve para a `main`: o Voz lê
+a lista de lá, sem precisar de versão nova. Publique a release antes da lista.
+Para trocar um lote já publicado, use outra tag, como `videos-ajuda-0.7.2-1`.
 
 ## Desvios do padrão
 

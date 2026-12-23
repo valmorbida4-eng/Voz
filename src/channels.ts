@@ -36,6 +36,8 @@ export const CHANNELS: readonly string[] = [
   'update-install',
   'update-last-install',
   'update-open-release',
+  'help-videos',
+  'open-help-video',
   'setup-state',
   'setup-plan',
   'setup-confirm',
@@ -63,4 +65,6 @@ export const DESKTOP_ONLY_CHANNELS: readonly string[] = [
   'update-install',
   'update-last-install',
   'update-open-release',
+  'help-videos',
+  'open-help-video',
 ];

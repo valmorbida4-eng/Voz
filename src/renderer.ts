@@ -2205,6 +2205,110 @@ function maybeAutoSetup(): void {
   void openSetup();
 }
 
+/** Vídeo da lista de ajuda (ver src/videos.ts). */
+interface HelpVideo {
+  title: string;
+  duration: number;
+  version: string;
+  url: string;
+  newer: boolean;
+}
+
+/** Endereço do vídeo aberto no player. */
+let videoUrlNow = '';
+/** Identifica a busca mais recente: resposta de uma busca antiga é ignorada. */
+let videosCall = 0;
+
+function resetVideoPlayer(): void {
+  const player = field<HTMLVideoElement>('videos-player');
+  videoUrlNow = '';
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+  player.hidden = true;
+  field('videos-download').hidden = true;
+}
+
+function showVideosError(text: string): void {
+  field('videos-error-text').textContent = text;
+  field('videos-error').hidden = !text;
+}
+
+function playVideo(video: HelpVideo, button: HTMLButtonElement): void {
+  const player = field<HTMLVideoElement>('videos-player');
+  document.querySelectorAll('#videos-list [aria-current]').forEach((el) => el.removeAttribute('aria-current'));
+  button.setAttribute('aria-current', 'true');
+  showVideosError('');
+  videoUrlNow = video.url;
+  player.setAttribute('aria-label', video.title);
+  player.src = video.url;
+  player.hidden = false;
+  field('videos-download').hidden = false;
+  // A falha ao carregar aparece pelo evento `error` do player.
+  void player.play().catch(() => undefined);
+}
+
+function videoItem(video: HelpVideo): HTMLLIElement {
+  const li = document.createElement('li');
+  li.className = 'result';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'link-button';
+  button.textContent = video.title;
+  button.addEventListener('click', () => playVideo(video, button));
+  const meta = document.createElement('span');
+  meta.className = 'result-meta';
+  meta.textContent = ' · v' + video.version + ' · ' + clock(video.duration);
+  li.append(button, meta);
+  if (video.newer) {
+    const note = document.createElement('p');
+    note.className = 'muted field-help';
+    note.textContent = 'Mostra a v' + video.version + '. Atualize o Voz para ter o que aparece no vídeo.';
+    li.append(note);
+  }
+  return li;
+}
+
+async function loadVideos(): Promise<void> {
+  const call = ++videosCall;
+  resetVideoPlayer();
+  showVideosError('');
+  field('videos-list').replaceChildren();
+  field('videos-status').textContent = 'Carregando a lista de vídeos…';
+  try {
+    const videos = await invoke<HelpVideo[]>('help-videos');
+    if (call !== videosCall) return;
+    field('videos-status').textContent = videos.length ? '' : 'Nenhum vídeo publicado ainda.';
+    field('videos-list').replaceChildren(...videos.map(videoItem));
+  } catch (err) {
+    if (call !== videosCall) return;
+    field('videos-status').textContent = '';
+    showVideosError(message(err));
+  }
+}
+
+function wireVideos(): void {
+  const dialog = field<HTMLDialogElement>('videos-dialog');
+  field('open-videos').addEventListener('click', () => {
+    if (!dialog.open) dialog.showModal();
+    field('videos-close').focus();
+    void loadVideos();
+  });
+  field('videos-close').addEventListener('click', () => dialog.close());
+  field('videos-retry').addEventListener('click', () => void loadVideos());
+  field('videos-download').addEventListener('click', () => {
+    void invoke('open-help-video', { url: videoUrlNow }).catch((err) => showVideosError(message(err)));
+  });
+  field('videos-player').addEventListener('error', () => {
+    if (videoUrlNow) showVideosError('Não foi possível tocar o vídeo. Verifique a internet.');
+  });
+  dialog.addEventListener('close', () => {
+    videosCall++;
+    resetVideoPlayer();
+    field('open-videos').focus();
+  });
+}
+
 function wireSetup(): void {
   const dialog = field<HTMLDialogElement>('setup-dialog');
   field('open-setup').addEventListener('click', () => {
@@ -2348,6 +2452,7 @@ function wire(): void {
   bindPick('pick-whisper-server', 'exe', 'whisperServer', 'cfg-whisper-server');
   bindPick('pick-cv-archive', 'tgz', 'commonVoiceArchive', 'cfg-cv-archive');
   wireCvBrowser();
+  wireVideos();
   wireSetup();
 }
 

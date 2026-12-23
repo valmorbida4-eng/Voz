@@ -3,6 +3,11 @@
 Todas as mudanças relevantes são documentadas aqui.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · Versionamento: [SemVer 2.0.0](https://semver.org/lang/pt-BR/).
 
+## [0.8.0] - 2026-12-22
+
+### Adicionado
+- Botão "Vídeos de ajuda" no topo: lista os vídeos publicados e toca na própria janela, com tela cheia e "Baixar vídeo". A lista vem do repositório (`docs/help-videos.json`) e os arquivos ficam em releases `videos-ajuda-X.Y.Z`, então um vídeo novo aparece sem atualizar o Voz. Os dois primeiros são a apresentação do Voz, em português e com legendas em inglês.
+
 ## [0.7.2] - 2026-12-14
 
 ### Corrigido

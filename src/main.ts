@@ -16,6 +16,7 @@ import { createCore, mergeHandlers, type Host, type Input } from './core';
 import { parseArgs, type ParsedArgs } from './args';
 import { WHISPER_DOWNLOADS } from './whisper';
 import { COMMON_VOICE_DOWNLOADS } from './commonvoice';
+import { fetchVideos, isVideoUrl } from './videos';
 import { pasteText, type ExecFileFn } from './paste';
 import { outDirOk, trimmed } from './config';
 import {
@@ -514,6 +515,11 @@ function desktopHandlers(): Record<string, (input: Input) => unknown> {
       const url = currentUpdate?.url || `https://github.com/${updateRepository}/releases`;
       void shell.openExternal(url);
     },
+    'help-videos': () => fetchVideos(),
+    'open-help-video': (input) => {
+      if (!isVideoUrl(input.url)) throw new Error('Endereço de vídeo inválido.');
+      void shell.openExternal(input.url);
+    },
   };
 }
 
@@ -638,12 +644,14 @@ async function createWindow(): Promise<void> {
   // No Electron 45.4.1, `navigator.clipboard.writeText` pede `clipboard-read`
   // (além do `clipboard-sanitized-write` de outras versões); liberar os dois
   // nomes mantém o Copiar funcionando sem abrir a permissão a outras origens.
+  // `fullscreen` serve ao botão de tela cheia do player dos vídeos de ajuda.
   const permissionAllowed = (contents: Electron.WebContents | null, permission: string): boolean =>
     Boolean(
       win &&
         !win.isDestroyed() &&
         contents === win.webContents &&
         (permission === 'media' ||
+          permission === 'fullscreen' ||
           permission === 'clipboard-read' ||
           permission === 'clipboard-sanitized-write'),
     );

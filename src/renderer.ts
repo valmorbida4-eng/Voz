@@ -168,6 +168,7 @@ interface VozApi {
   onEngines(listener: (engines: EngineInfo[]) => void): void;
   onResources(listener: (resources: ResourceState) => void): void;
   onUpdate(listener: (update: UpdateInfo) => void): void;
+  onZoom(listener: (factor: number) => void): void;
   onArgs(listener: (payload: { engines: string[] | null; warnings: string[]; announcement?: string | null }) => void): void;
   onSetup(listener: (event: SetupEvent) => void): void;
   /** `true` na ponte do navegador (modo servidor). */
@@ -2205,6 +2206,27 @@ function maybeAutoSetup(): void {
   void openSetup();
 }
 
+function showZoom(factor: number): void {
+  const percent = Math.round(factor * 100) + '%';
+  const reset = field('zoom-reset');
+  reset.textContent = percent;
+  reset.setAttribute('aria-label', 'Zoom ' + percent + '. Voltar a 100%');
+  field<HTMLButtonElement>('zoom-out').disabled = factor <= 0.5;
+  field<HTMLButtonElement>('zoom-in').disabled = factor >= 2;
+}
+
+/** O processo principal aplica e grava o zoom; a tela só pede e mostra. */
+function wireZoom(): void {
+  if (window.voz.isServer) return;
+  for (const direction of ['out', 'reset', 'in']) {
+    field('zoom-' + direction).addEventListener('click', () => {
+      void invoke('zoom-step', { direction }).catch((err) => setStatus(message(err), true));
+    });
+  }
+  window.voz.onZoom(showZoom);
+  void invoke<number>('zoom-get').then(showZoom).catch(() => undefined);
+}
+
 /** Vídeo da lista de ajuda (ver src/videos.ts). */
 interface HelpVideo {
   title: string;
@@ -2452,6 +2474,7 @@ function wire(): void {
   bindPick('pick-whisper-server', 'exe', 'whisperServer', 'cfg-whisper-server');
   bindPick('pick-cv-archive', 'tgz', 'commonVoiceArchive', 'cfg-cv-archive');
   wireCvBrowser();
+  wireZoom();
   wireVideos();
   wireSetup();
 }

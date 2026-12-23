@@ -109,6 +109,9 @@ Na tela:
   concluídos. A estimativa usa o RTF típico de cada motor, somado na
   sequência.
 - **Resultado:** player embutido e **Salvar WAV…**.
+- **Zoom** (no topo): **−**, **100%** e **+** mudam o tamanho da interface entre
+  50% e 200%, também com Ctrl + +, Ctrl + -, Ctrl + 0 ou Ctrl + roda do mouse. O
+  valor fica salvo. No modo servidor, use o zoom do navegador.
 - **Vídeos de ajuda** (no topo): lista os vídeos publicados e os toca na
   própria janela; precisa de internet. "Baixar vídeo" abre o arquivo no
   navegador. No modo servidor o botão não aparece.

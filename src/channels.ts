@@ -38,6 +38,8 @@ export const CHANNELS: readonly string[] = [
   'update-open-release',
   'help-videos',
   'open-help-video',
+  'zoom-get',
+  'zoom-step',
   'setup-state',
   'setup-plan',
   'setup-confirm',
@@ -67,4 +69,6 @@ export const DESKTOP_ONLY_CHANNELS: readonly string[] = [
   'update-open-release',
   'help-videos',
   'open-help-video',
+  'zoom-get',
+  'zoom-step',
 ];

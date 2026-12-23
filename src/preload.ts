@@ -34,6 +34,9 @@ contextBridge.exposeInMainWorld('voz', {
   onUpdate(listener: (update: unknown) => void) {
     ipcRenderer.on('update', (_event, update: unknown) => listener(update));
   },
+  onZoom(listener: (factor: number) => void) {
+    ipcRenderer.on('zoom', (_event, factor: number) => listener(factor));
+  },
   onSetup(listener: (event: unknown) => void) {
     ipcRenderer.on('setup', (_event, payload: unknown) => listener(payload));
   },

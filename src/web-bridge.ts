@@ -136,6 +136,7 @@
     onEngines: on('engines'),
     onResources: on('resources'),
     onUpdate: on('update'),
+    onZoom: on('zoom'),
     onSetup: on('setup'),
     onArgs: on('args'),
     // Ditado e atalho global só existem no desktop.

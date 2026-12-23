@@ -57,7 +57,7 @@ test('Buffer serializado em JSON volta como Uint8Array (cv-clip)', async () => {
 
 test('listeners do desktop existem e não fazem nada', () => {
   const w = load(reply({}));
-  for (const k of ['onProgress', 'onTranscribeProgress', 'onWarning', 'onEngines', 'onResources', 'onUpdate', 'onArgs', 'onSetup', 'onDictateToggle', 'onDictateShortcut']) {
+  for (const k of ['onProgress', 'onTranscribeProgress', 'onWarning', 'onEngines', 'onResources', 'onUpdate', 'onZoom', 'onArgs', 'onSetup', 'onDictateToggle', 'onDictateShortcut']) {
     assert.equal(typeof w.voz[k], 'function', k);
     w.voz[k](() => {});
   }

@@ -104,6 +104,23 @@ require("../build/main.js");
     await execute("document.querySelector('#close-settings').click()");
     await waitFor("document.querySelector('#settings-overlay').open === false");
 
+    // Zoom: botões do topo e atalhos de teclado mudam, mostram e gravam o valor.
+    const zoomIs = async percent => {
+      await waitFor(`document.querySelector('#zoom-reset').textContent === '${percent}%'`);
+      assert.equal(Math.round(window.webContents.getZoomFactor() * 100), percent);
+      const saved = JSON.parse(fs.readFileSync(path.join(directory, "userData", "config.json"), "utf8"));
+      assert.equal(Math.round(saved.zoom * 100), percent);
+    };
+    const press = keyCode => window.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers: ["control"] });
+    await execute("document.querySelector('#zoom-in').click()");
+    await zoomIs(110);
+    press("-");
+    await zoomIs(100);
+    press("-");
+    await zoomIs(90);
+    press("0");
+    await zoomIs(100);
+
     // Vídeos de ajuda: lista, vazio e erro com respostas simuladas (sem rede).
     const videoReplies: any[] = [];
     ipcMain.removeHandler("help-videos");

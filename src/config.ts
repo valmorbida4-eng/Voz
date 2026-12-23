@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { type DefaultPaths } from './tts';
 import { defaultPython, isEngineId, type EngineId } from './engines';
+import { clampZoom } from './zoom';
 import { defaultWhisperPaths, defaultWhisperServerPath, type WhisperDevice, type WhisperLang } from './whisper';
 
 export type VoiceKind = 'padrao' | 'alternativa' | 'outro';
@@ -40,6 +41,8 @@ export interface Config {
   dictatePaste: boolean;
   /** O assistente "Preparar motores" já foi aberto e fechado uma vez. */
   setupSeen: boolean;
+  /** Zoom da janela no desktop (1 = 100%). */
+  zoom: number;
 }
 
 /**
@@ -160,6 +163,7 @@ export function defaultConfig(
     dictateShortcut: 'Control+Alt+Space',
     dictatePaste: true,
     setupSeen: false,
+    zoom: 1,
   };
 }
 
@@ -206,6 +210,8 @@ export function loadConfig(base: Config, raw: unknown): Config {
   if (typeof input.dictatePaste === 'boolean') cfg.dictatePaste = input.dictatePaste;
 
   if (typeof input.setupSeen === 'boolean') cfg.setupSeen = input.setupSeen;
+
+  if (input.zoom !== undefined) cfg.zoom = clampZoom(input.zoom);
 
   return cfg;
 }

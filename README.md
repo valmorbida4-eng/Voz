@@ -1,6 +1,21 @@
+<img src="src/assets/logo.svg" width="72" height="72" alt="Logo do Voz">
+
 # Voz
 
-Aplicativo desktop de texto para fala e de fala para texto com vários motores:
+**Voz** é um aplicativo gratuito e de código aberto que transforma texto em fala
+e fala em texto no seu próprio computador, no Windows e no Linux. Gera áudio em
+WAV com voz de referência, transcreve gravações (inclusive áudios do WhatsApp) e
+dita pelo microfone, sem enviar seus textos e áudios para a nuvem.
+
+**Voz** is a free, open-source desktop app for local text-to-speech (TTS) and
+speech-to-text (STT) on Windows and Linux. It generates WAV audio from a
+reference voice, transcribes recordings with Whisper (including WhatsApp voice
+messages) and supports microphone dictation, without sending your text or audio
+to the cloud. The interface and the documentation are in Brazilian Portuguese.
+
+**[Baixar a versão mais recente / Download the latest release](https://github.com/valmorbida4-eng/Voz/releases/latest)**
+
+Motores:
 
 - **Higgs** ([HiggsTTS.cpp](https://github.com/valmorbida4-eng/HiggsTTS.cpp),
   `higgs_cli`) — rápido na GPU;

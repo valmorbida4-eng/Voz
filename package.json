@@ -19,7 +19,7 @@
     "dist:linux": "npm run build && electron-builder --linux AppImage deb rpm --publish never && node scripts/checksum.cts"
   },
   "devDependencies": {
-    "electron": "45.4.1",
+    "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "typescript": "7.0.2"
   },
@@ -86,6 +86,9 @@
   },
   "homepage": "https://github.com/valmorbida4-eng/voz",
   "overrides": {
-    "minimatch@>=7.0.0 <11.0.1": "^11.0.9"
+    "minimatch@>=7.0.0 <11.0.1": "^11.0.9",
+    "plist": "^5.0.1",
+    "semver@>=7.0.0 <7.8.6": "^7.8.6",
+    "tar": "^8.0.2"
   }
 }

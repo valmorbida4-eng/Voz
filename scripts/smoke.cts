@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {app, BrowserWindow, clipboard, dialog, globalShortcut} = require("electron");
+const {app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain} = require("electron");
 
 // Perfil isolado: nada do perfil real do usuário é lido ou gravado.
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "voz-smoke-"));
@@ -103,6 +103,51 @@ require("../build/main.js");
     assert.equal(await execute("document.querySelector('#check-update') !== null && document.querySelector('#release-site') !== null"), true);
     await execute("document.querySelector('#close-settings').click()");
     await waitFor("document.querySelector('#settings-overlay').open === false");
+
+    // Zoom: botões do topo e atalhos de teclado mudam, mostram e gravam o valor.
+    const zoomIs = async percent => {
+      await waitFor(`document.querySelector('#zoom-reset').textContent === '${percent}%'`);
+      assert.equal(Math.round(window.webContents.getZoomFactor() * 100), percent);
+      const saved = JSON.parse(fs.readFileSync(path.join(directory, "userData", "config.json"), "utf8"));
+      assert.equal(Math.round(saved.zoom * 100), percent);
+    };
+    const press = keyCode => window.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers: ["control"] });
+    await execute("document.querySelector('#zoom-in').click()");
+    await zoomIs(110);
+    press("-");
+    await zoomIs(100);
+    press("-");
+    await zoomIs(90);
+    press("0");
+    await zoomIs(100);
+
+    // Vídeos de ajuda: lista, vazio e erro com respostas simuladas (sem rede).
+    const videoReplies: any[] = [];
+    ipcMain.removeHandler("help-videos");
+    ipcMain.handle("help-videos", () => videoReplies.shift());
+    const demo = { id: "a", title: "Apresentação", duration: 105, version: "0.7.2", url: "https://github.com/valmorbida4-eng/Voz/releases/download/videos-ajuda-0.7.2/a.mp4", newer: false };
+    videoReplies.push(
+      { ok: false, message: "Sem internet." },
+      { ok: true, data: [] },
+      { ok: true, data: [demo, { ...demo, id: "b", version: "9.9.9", newer: true }] },
+    );
+    await execute("document.querySelector('#open-videos').click()");
+    await waitFor("document.querySelector('#videos-dialog').open && !document.querySelector('#videos-error').hidden");
+    assert.equal(await execute("document.querySelector('#videos-error-text').textContent"), "Sem internet.");
+    assert.equal(await execute("document.activeElement.id"), "videos-close");
+    await execute("document.querySelector('#videos-retry').click()");
+    await waitFor("document.querySelector('#videos-status').textContent === 'Nenhum vídeo publicado ainda.'");
+    assert.equal(await execute("document.querySelector('#videos-error').hidden"), true);
+    await execute("document.querySelector('#videos-close').click()");
+    await waitFor("document.querySelector('#videos-dialog').open === false");
+    await waitFor("document.activeElement.id === 'open-videos'");
+    await execute("document.querySelector('#open-videos').click()");
+    await waitFor("document.querySelectorAll('#videos-list li').length === 2");
+    assert.equal(await execute("document.querySelector('#videos-list li').textContent"), "Apresentação · v0.7.2 · 1:45");
+    assert.ok(await execute("document.querySelectorAll('#videos-list li')[1].textContent.includes('Atualize o Voz')"));
+    assert.equal(await execute("document.querySelector('#videos-player').hidden && document.querySelector('#videos-download').hidden"), true);
+    await execute("document.querySelector('#videos-close').click()");
+    await waitFor("document.querySelector('#videos-dialog').open === false");
 
     // Mais vozes: canais cv-* aceitos; sem arquivo configurado o índice responde ok:false com mensagem.
     for (const channel of ["cv-index", "cv-clip", "cv-add-voice", "cv-rename-voice", "cv-remove-voice"]) {

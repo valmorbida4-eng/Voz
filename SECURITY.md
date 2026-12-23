@@ -29,16 +29,22 @@ principal; o renderizador nunca envia um valor de caminho. A configuração
 lida do disco é validada (caminhos absolutos e a pasta de saída não pode ser
 a raiz de um volume); valores inválidos voltam ao padrão.
 
-A verificação de atualizações é a única conexão de saída do processo
-principal: consulta a API de releases do GitHub (`https://api.github.com`) e,
+O processo principal faz duas conexões de saída por conta própria. A
+primeira é a verificação de atualizações: consulta a API de releases do GitHub (`https://api.github.com`) e,
 no Windows, baixa o instalador e o `.sha256` da release por `https://` do
 GitHub. O download é recusado se redirecionar para endereço não HTTPS, o
 tamanho tem limite e o SHA-256 é conferido tanto contra o digest informado
 pela API quanto contra o arquivo `.sha256` publicado. A instalação integrada
 roda um auxiliar do PowerShell que espera a Voz fechar, confere de novo o
 SHA-256 do instalador e registra o resultado em `updates/last-update.json`.
-No Linux nada é baixado: a Voz só avisa e abre a página da release. A janela
-continua sem acesso de rede (CSP com `connect-src 'none'`).
+No Linux nada é baixado: a Voz só avisa e abre a página da release.
+
+A segunda é a lista de **Vídeos de ajuda** (`docs/help-videos.json` na
+`main`, por `https://raw.githubusercontent.com`), lida só quando o usuário abre
+essa janela, com prazo e limite de tamanho. O endereço de cada vídeo é montado
+pelo Voz e só aponta para as releases `videos-ajuda-*` deste repositório. A CSP
+da janela libera `media-src` apenas para os endereços de download do GitHub;
+`connect-src` continua restrito à própria origem.
 
 A leitura de áudio pela interface é restrita à pasta de cache e à pasta
 de saída configurada e aceita apenas arquivos `.wav`. Caminhos são

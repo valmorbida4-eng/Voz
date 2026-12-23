@@ -16,6 +16,8 @@ import { createCore, mergeHandlers, type Host, type Input } from './core';
 import { parseArgs, type ParsedArgs } from './args';
 import { WHISPER_DOWNLOADS } from './whisper';
 import { COMMON_VOICE_DOWNLOADS } from './commonvoice';
+import { fetchVideos, isVideoUrl } from './videos';
+import { isZoomDirection, stepZoom, zoomKey, type ZoomDirection } from './zoom';
 import { pasteText, type ExecFileFn } from './paste';
 import { outDirOk, trimmed } from './config';
 import {
@@ -78,6 +80,15 @@ function cfg() {
 
 function send(channel: string, payload: unknown): void {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+/** Aplica o próximo degrau de zoom na janela, grava e avisa a tela. */
+function changeZoom(direction: ZoomDirection): number {
+  const zoom = stepZoom(cfg().zoom, direction);
+  if (zoom !== cfg().zoom) requireCore().updateConfig({ zoom });
+  if (win && !win.isDestroyed()) win.webContents.setZoomFactor(zoom);
+  send('zoom', zoom);
+  return zoom;
 }
 
 /** Diálogo nativo de arquivo para o campo de caminho escolhido na tela. */
@@ -514,6 +525,16 @@ function desktopHandlers(): Record<string, (input: Input) => unknown> {
       const url = currentUpdate?.url || `https://github.com/${updateRepository}/releases`;
       void shell.openExternal(url);
     },
+    'help-videos': () => fetchVideos(),
+    'zoom-get': () => cfg().zoom,
+    'zoom-step': (input) => {
+      if (!isZoomDirection(input.direction)) throw new Error('Zoom inválido.');
+      return changeZoom(input.direction);
+    },
+    'open-help-video': (input) => {
+      if (!isVideoUrl(input.url)) throw new Error('Endereço de vídeo inválido.');
+      void shell.openExternal(input.url);
+    },
   };
 }
 
@@ -628,8 +649,27 @@ async function createWindow(): Promise<void> {
       sandbox: true,
       webSecurity: true,
       devTools: !app.isPackaged,
+      zoomFactor: cfg().zoom,
     },
   });
+  // Ctrl com +, - e 0: tratados aqui (e não pelo menu padrão) para o valor ser
+  // gravado e o botão do topo mostrar a porcentagem certa.
+  win.webContents.on('before-input-event', (event, input) => {
+    const direction = zoomKey(input);
+    if (!direction) return;
+    event.preventDefault();
+    changeZoom(direction);
+  });
+  // Ctrl + roda do mouse: um giro emite vários eventos; vale um degrau a cada 80 ms.
+  let lastWheel = 0;
+  win.webContents.on('zoom-changed', (_event, direction) => {
+    const now = Date.now();
+    if (now - lastWheel < 80) return;
+    lastWheel = now;
+    changeZoom(direction);
+  });
+  // O Chromium lembra o zoom por origem; ao carregar, vale o da configuração.
+  win.webContents.on('did-finish-load', () => win?.webContents.setZoomFactor(cfg().zoom));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
@@ -638,12 +678,14 @@ async function createWindow(): Promise<void> {
   // No Electron 45.4.1, `navigator.clipboard.writeText` pede `clipboard-read`
   // (além do `clipboard-sanitized-write` de outras versões); liberar os dois
   // nomes mantém o Copiar funcionando sem abrir a permissão a outras origens.
+  // `fullscreen` serve ao botão de tela cheia do player dos vídeos de ajuda.
   const permissionAllowed = (contents: Electron.WebContents | null, permission: string): boolean =>
     Boolean(
       win &&
         !win.isDestroyed() &&
         contents === win.webContents &&
         (permission === 'media' ||
+          permission === 'fullscreen' ||
           permission === 'clipboard-read' ||
           permission === 'clipboard-sanitized-write'),
     );

@@ -3,7 +3,7 @@
     {
       "id": "apresentacao",
       "title": "Apresentação do Voz",
-      "duration": 102,
+      "duration": 104,
       "version": "0.8.0",
       "release": "videos-ajuda-0.8.0",
       "file": "voz-v0.8.0-github-10mb.mp4"
@@ -11,7 +11,7 @@
     {
       "id": "apresentacao-en",
       "title": "Apresentação do Voz (legendas em inglês)",
-      "duration": 102,
+      "duration": 104,
       "version": "0.8.0",
       "release": "videos-ajuda-0.8.0",
       "file": "voz-v0.8.0-sub-EN-github-10mb.mp4"

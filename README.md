@@ -17,7 +17,9 @@ to the cloud. The interface and the documentation are in Brazilian Portuguese.
 
 https://github.com/user-attachments/assets/7e37d510-d7ac-40a8-9e87-c451bd988bd3
 
-[Video with English subtitles](https://github.com/valmorbida4-eng/Voz/releases/download/videos-ajuda-0.8.0/voz-v0.8.0-sub-EN-github-10mb.mp4)
+**Video with English subtitles:**
+
+https://github.com/user-attachments/assets/f94666ba-6473-43dd-ab19-435542f552a0
 
 Motores:
 
